@@ -44,6 +44,10 @@ PARAMS: tuple = (
     _inst("ROBOT_CACHE_PATH", "마지막 응답 캐시 파일", PType.STR, r"C:\Ch12_v2\state\robot_last_replies.json",
           desc="상태 질의의 마지막 정상 응답을 저장하는 파일(제어 프로그램 꺼짐·로봇 서버 재시작 뒤 첫 질의 대비)",
           src="v2"),
+    _inst("ROBOT_STATUS_CACHE_MAX_AGE_S", "상태 캐시 나이 상한", PType.FLOAT, 30.0, lo=0.0, hi=3600.0, unit="s",
+          desc="제어 프로그램에 연결할 수 없을 때 GET_SPUTTER_STATUS 를 마지막 정상 응답으로 답하는 나이 상한 — 넘으면 캐시가 없을 때와 "
+               "같이 E203(챔버 런타임 미준비, RETRY). 0 = 상태 캐시를 쓰지 않음(늘 E203)",
+          src="v2 (2026-12-15 사용자 지시 ■4 — v1 에 캐시 없음)"),
     _inst("ROBOT_LOG_ECHO", "로그 화면 출력", PType.BOOL, True,
           desc="서버 로그 줄을 콘솔에도 출력(v1 서버 페이지 화면 대신)", src="v2 (v1 runtime/server_page.py 화면 표시)"),
 )

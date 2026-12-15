@@ -170,9 +170,15 @@ class RobotServer:
             self.down_count += 1
             reply_cmd, body, used = self.cache.down_reply(c, data)
             with contextlib.suppress(Exception):
-                age = self.cache.age_s(c, data) if used else None
-                self.log("NET", f"[WARN] control program unreachable: cmd={c} reason={e} -> "
-                                f"{('last reply age=%.0fs' % age) if used and age is not None else ('last reply' if used else body.get('error_code'))}")
+                age = self.cache.age_s(c, data)
+                if used:
+                    tail = ("last reply age=%.0fs" % age) if age is not None else "last reply"
+                elif c == "GET_SPUTTER_STATUS" and self.cache.get(c) is not None:      # 캐시는 있으나 나이 상한을 넘음(■4)
+                    tail = (f"{body.get('error_code')} (last reply too old: "
+                            f"age={'%.0fs' % age if age is not None else 'unknown'} > {self.cache.status_max_age_s:g}s)")
+                else:
+                    tail = str(body.get("error_code"))
+                self.log("NET", f"[WARN] control program unreachable: cmd={c} reason={e} -> {tail}")
             if body.get("result") == "fail":
                 with contextlib.suppress(Exception):
                     self.log("ERROR/HOST", report_log_text(body))

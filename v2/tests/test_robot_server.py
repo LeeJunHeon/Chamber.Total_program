@@ -104,7 +104,7 @@ class Rig:
     """v2 서버 + 가짜 내부 API + 로그 수집."""
 
     def __init__(self, tmp: Path, respond=None, cfg: dict | None = None, api: FakeApi | None = None,
-                 cache_path: Path | None = None) -> None:
+                 cache_path: Path | None = None, cache: ReplyCache | None = None) -> None:
         self.tmp = tmp
         self.api = api if api is not None else FakeApi(respond).start()
         self.own_api = api is None
@@ -113,7 +113,7 @@ class Rig:
         c.update(cfg or {})
         self.log = ServerLog(tmp / "logroot", tmp / "fallback", on_line=lambda t, x, line: self.lines.append([t, x]))
         self.csv = CommandCsv(tmp / "logroot", tmp / "fallback")
-        self.cache = ReplyCache(cache_path)
+        self.cache = cache if cache is not None else ReplyCache(cache_path)
         self.srv = RobotServer("127.0.0.1", 0, Forwarder(c), self.log, csv=self.csv, cache=self.cache,
                                now=lambda: FIXED_TS)
 
@@ -608,3 +608,110 @@ def test_two_connections_slow_command_and_status_run_in_parallel_without_e205(tm
             w1.close()
             w2.close()
     asyncio.run(run())
+
+
+# ───────── 상태 캐시 나이 상한(2026-12-15 ■4 — ROBOT_STATUS_CACHE_MAX_AGE_S) ─────────
+
+def _aged_cache(path=None, max_age=30.0):
+    t = [1000.0]
+    wall = [datetime(2026, 12, 15, 10, 0, 0)]
+    c = ReplyCache(path, status_max_age_s=max_age, mono=lambda: t[0], wall=lambda: wall[0])
+    return c, t, wall
+
+
+def test_status_cache_age_limit_e203_like_no_cache():
+    c, t, _ = _aged_cache()
+    assert c.status_max_age_s == 30.0
+    assert c.put("GET_SPUTTER_STATUS", {}, STATUS_BODY) is True
+    assert c.put("GET_RECIPE", {"folder": "ch1"}, RECIPE_BODY) is True
+    t[0] += 30.0                                                     # 상한과 같으면 아직 씀
+    assert c.down_reply("GET_SPUTTER_STATUS", {}) == ("GET_SPUTTER_STATUS_RESULT", STATUS_BODY, True)
+    t[0] += 0.5                                                      # 넘음 → 캐시가 없을 때와 같은 응답
+    assert c.down_reply("GET_SPUTTER_STATUS", {}) == ("GET_SPUTTER_STATUS_RESULT",
+                                                      GOLDEN["down_payloads"]["GET_SPUTTER_STATUS"], False)
+    assert c.age_s("GET_SPUTTER_STATUS", {}) == 30.5 and c.get("GET_SPUTTER_STATUS") is not None   # 캐시는 남아 있다
+    # 내용이 같은 정상 응답을 다시 받으면(디스크는 안 씀) 나이가 0 부터 — 다시 씀
+    assert c.put("GET_SPUTTER_STATUS", {}, STATUS_BODY) is False
+    assert c.down_reply("GET_SPUTTER_STATUS", {})[2] is True and c.age_s("GET_SPUTTER_STATUS", {}) == 0.0
+    # 실패 응답은 나이를 새로 하지 않는다
+    t[0] += 31.0
+    assert c.put("GET_SPUTTER_STATUS", {}, {"result": "fail", "error_code": "E511"}) is False
+    assert c.down_reply("GET_SPUTTER_STATUS", {})[1]["error_code"] == "E203"
+    # GET_RECIPE 에는 상한이 없다
+    t[0] += 10000.0
+    assert c.down_reply("GET_RECIPE", {"folder": "CH1"}) == ("GET_RECIPE_RESULT", RECIPE_BODY, True)
+
+
+def test_status_cache_max_age_zero_never_used(tmp_path):
+    p = tmp_path / "c.json"
+    c, t, _ = _aged_cache(p, max_age=0)
+    assert c.put("GET_SPUTTER_STATUS", {}, STATUS_BODY) is False      # 저장도 하지 않음
+    assert c.get("GET_SPUTTER_STATUS") is None
+    assert c.down_reply("GET_SPUTTER_STATUS", {}) == ("GET_SPUTTER_STATUS_RESULT",
+                                                      GOLDEN["down_payloads"]["GET_SPUTTER_STATUS"], False)
+    assert c.put("GET_RECIPE", {"folder": "ch1"}, RECIPE_BODY) is True  # 레시피 목록 캐시는 그대로
+    assert set(json.loads(p.read_text(encoding="utf-8"))["replies"]) == {"GET_RECIPE|CH1"}
+    # 옛 디스크 파일에 상태가 있어도 쓰지 않는다
+    p.write_text(json.dumps({"version": 1, "replies": {
+        "GET_SPUTTER_STATUS": {"body": STATUS_BODY, "at": "2026-12-15T10:00:00"}}}), encoding="utf-8")
+    c2, _t, _w = _aged_cache(p, max_age=0)
+    assert c2.down_reply("GET_SPUTTER_STATUS", {})[1]["error_code"] == "E203"
+
+
+def test_status_cache_from_disk_age_from_saved_time(tmp_path):
+    p = tmp_path / "c.json"
+
+    def load(at: str):
+        p.write_text(json.dumps({"version": 1, "replies": {"GET_SPUTTER_STATUS": {"body": STATUS_BODY, "at": at}}}),
+                     encoding="utf-8")
+        return _aged_cache(p)[0]                                      # wall = 2026-12-15 10:00:00
+    assert load("2026-12-15T09:59:50").down_reply("GET_SPUTTER_STATUS", {})[1] == STATUS_BODY       # 10 s
+    assert load("2026-12-15T09:59:30").down_reply("GET_SPUTTER_STATUS", {})[2] is True             # 30 s
+    old = load("2026-12-15T09:59:29")                                                             # 31 s
+    assert old.age_s("GET_SPUTTER_STATUS", {}) == 31.0
+    assert old.down_reply("GET_SPUTTER_STATUS", {})[1]["error_code"] == "E203"
+    future = load("2026-12-15T10:05:00")                              # 시계가 뒤로 감 — 나이를 알 수 없음
+    assert future.age_s("GET_SPUTTER_STATUS", {}) is None
+    assert future.down_reply("GET_SPUTTER_STATUS", {})[1]["error_code"] == "E203"
+    assert load("깨진 시각").down_reply("GET_SPUTTER_STATUS", {})[1]["error_code"] == "E203"
+
+
+def test_server_status_cache_too_old_is_e203_and_logged(tmp_path):
+    cache, t, _ = _aged_cache()
+
+    async def run():
+        async with Rig(tmp_path, _respond, cache=cache) as rig:
+            r, w, _ = await rig.connect()
+            (h, m), = await rig.ask(r, w, protocol.pack_request("GET_SPUTTER_STATUS", {}, "s1"))
+            assert m["data"] == STATUS_BODY
+            rig.api.stop()                                            # 제어 프로그램 꺼짐(연결 거부)
+            t[0] += 12.0
+            (h, m), = await rig.ask(r, w, protocol.pack_request("GET_SPUTTER_STATUS", {}, "s2"))
+            assert m["data"] == STATUS_BODY
+            assert any(x.endswith("-> last reply age=12s") for _t, x in rig.lines), rig.lines
+            t[0] += 19.0                                              # 31 s > 30 s
+            (h, m), = await rig.ask(r, w, protocol.pack_request("GET_SPUTTER_STATUS", {}, "s3"))
+            assert m == {"request_id": "s3", "command": "GET_SPUTTER_STATUS_RESULT",
+                         "data": GOLDEN["down_payloads"]["GET_SPUTTER_STATUS"]}
+            assert any(t_ == "NET" and x.endswith("-> E203 (last reply too old: age=31s > 30s)")
+                       for t_, x in rig.lines), rig.lines
+            assert not any(x.startswith("Client closed") for _t, x in rig.lines)   # 연결은 그대로
+            w.close()
+    asyncio.run(run())
+
+
+def test_build_reads_status_cache_max_age(tmp_path):
+    from v2.ch12.params.robot import PARAMS
+    from v2.robot_server import app as RA
+    p = {x.key: x for x in PARAMS}["ROBOT_STATUS_CACHE_MAX_AGE_S"]
+    assert (p.default, p.min, p.unit) == (30.0, 0.0, "s")
+    base = {"LOG_ROOT_DIR": str(tmp_path / "logs"), "ROBOT_CACHE_PATH": "", "ROBOT_LOG_ECHO": False,
+            "LOCAL_FALLBACK_SERVER_DIR": str(tmp_path / "fb")}
+    for cfg, want in ((base, 30.0), (dict(base, ROBOT_STATUS_CACHE_MAX_AGE_S=5), 5.0),
+                      (dict(base, ROBOT_STATUS_CACHE_MAX_AGE_S=0), 0.0)):
+        srv, slog = RA.build(cfg)
+        try:
+            assert srv.cache.status_max_age_s == want
+        finally:
+            slog.close()
+

@@ -478,4 +478,12 @@ ITEMS = [
               "v2/tests/test_safety_fixes.py::test_fail_notice_first_repeat_and_recovered; v2/tests/test_safety_fixes.py::test_recorder_row_write_failure_emits_event; "
               "v2/tests/test_safety_fixes.py::test_system_wires_record_and_output_write_failures_to_events",
          status="done", note="D448"),
+    dict(id="SYNC-597", area="sync",
+         desc="로봇 서버 상태 캐시 나이 상한 ROBOT_STATUS_CACHE_MAX_AGE_S(기본 30 s, 0 = 캐시 안 씀) — 넘으면 GET_SPUTTER_STATUS 는 캐시가 "
+              "없을 때와 같이 E203, 디스크에서 읽은 것은 저장 시각부터, GET_RECIPE 는 상한 없음",
+         v1="host/server.py(v1 은 메인 프로그램 안 서버 — 캐시 없음)", v2="v2/robot_server/cache.py; v2/robot_server/server.py; v2/robot_server/app.py",
+         test="v2/tests/test_robot_server.py::test_status_cache_age_limit_e203_like_no_cache; v2/tests/test_robot_server.py::test_status_cache_max_age_zero_never_used; "
+              "v2/tests/test_robot_server.py::test_status_cache_from_disk_age_from_saved_time; v2/tests/test_robot_server.py::test_server_status_cache_too_old_is_e203_and_logged; "
+              "v2/tests/test_robot_server.py::test_build_reads_status_cache_max_age",
+         status="done", note="D449"),
 ]

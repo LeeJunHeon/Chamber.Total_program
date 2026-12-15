@@ -14,7 +14,7 @@ from v2.ch12 import web_schema as W
 from v2.ch12.params import PARAMS, table
 from v2.ch12.sim.rig import Ch12Rig
 
-PINNED = (22, "f0c002ad6fd6b8e8914d946715fc84784d5e5967a3ad64bc29db6efe5d55c21e")
+PINNED = (22, "60901ab7bd7238077c1019d2e7039cc7da5d72fe3e26b5235720f7f7ba6eb199")
 TOP = ["version", "hash", "paramSchemaHash", "configVersion", "overriddenKeys", "params", "crossRules", "dropped", "commands",
        "preconditions", "reasons", "plcButtons", "plcHazardText", "recipe", "blocks", "adjust", "stopSequence", "states", "events",
        "eventKinds", "eventSources", "paramGroups", "snapshot", "chambers"]

@@ -1116,3 +1116,17 @@ DECISIONS += [
                "v2/ch12/outputs/base.py; v2/ch12/system.py; v2/ch12/web_schema.py(eventKinds write_failed·write_recovered — 묶음 22); "
                "v2/tests/test_safety_fixes.py"),
 ]
+
+DECISIONS += [
+    dict(id="D449", title="2026-12-15 로봇 서버 상태 캐시 나이 상한 ROBOT_STATUS_CACHE_MAX_AGE_S(기본 30 s, 0 = 안 씀)",
+         decision="제어 프로그램에 연결할 수 없을 때 GET_SPUTTER_STATUS 를 마지막 정상 응답으로 답하는 것은 그 응답이 상한 이하일 때만 — "
+                  "넘으면 캐시가 없을 때와 같은 응답 E203 '챔버 런타임 미준비'(RETRY, 상세 '{명령} 불가 — 제어 프로그램 응답 없음(재시작 중)'). "
+                  "0 이면 상태 캐시를 저장·사용하지 않는다(늘 E203). 나이 = 마지막으로 정상 응답을 받은 때부터(내용이 같아도 받을 때마다 새로 — "
+                  "메모리·단조 시계). 로봇 서버를 다시 켜 디스크에서 읽은 것은 저장 시각(내용이 바뀐 때)부터 — 실제보다 길게 잡혀 E203 쪽. "
+                  "저장 시각이 앞날이거나 읽을 수 없으면 E203. GET_RECIPE 캐시에는 상한을 두지 않는다. 상한을 넘어 E203 으로 답하면 서버 로그 "
+                  "'… -> E203 (last reply too old: age=Ns > 30s)'.",
+         reason="사용자 지시 2026-12-15(■4) — 오래된 상태(예: 어제 저장된 'idle')를 로봇이 지금 상태로 믿지 않게", confirm=False,
+         where="v2/robot_server/cache.py; v2/robot_server/server.py; v2/robot_server/app.py; v2/ch12/params/robot.py; "
+               "v2/ch12/web_schema.py(묶음 22); v2/tests/test_robot_server.py"),
+]
+

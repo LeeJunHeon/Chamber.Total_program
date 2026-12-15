@@ -114,7 +114,8 @@ EXPORT_VERSION 을 올리고 아래 히스토리에 무엇이 바뀌었는지 �
      RF_RAMPDOWN_FROM_ACTUAL_ENABLED(3c45884 — D440). S: params CH1_/CH2_PROCESS_POWER_SELECT_AUTO_ENABLED(기본 true, da1986e — D441).
   22 2026-12-15 검토 결함 고침 — eventKinds 장비 worker 마다 internal_error(콜백 예외, main)·thread_exit(작업 스레드 끝 — 오류로 끝나면
      error 레벨, detail)(D444), outputs·recorder 의 write_failed(E908 쓰기 실패 — 처음·계속 60 s 마다, main)·write_recovered(detail),
-     eventSources recorder(1초 기록)(D448).
+     eventSources recorder(1초 기록)(D448). 같은 판에 더함: params ROBOT_STATUS_CACHE_MAX_AGE_S(로봇 서버 상태 캐시 나이 상한 30 s,
+     0 = 상태 캐시 안 씀 — 넘으면 GET_SPUTTER_STATUS 는 캐시가 없을 때와 같이 E203)(D449).
 """
 from __future__ import annotations
 

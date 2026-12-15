@@ -41,7 +41,8 @@ def build(cfg: dict, *, log: Optional[ServerLog] = None, now: Any = None) -> tup
     root = Path(c["LOG_ROOT_DIR"]) if c["LOG_ROOT_DIR"] else None
     fb = Path(c["LOCAL_FALLBACK_SERVER_DIR"]) if c["LOCAL_FALLBACK_SERVER_DIR"] else None
     slog = log or ServerLog(root, fb, echo=bool(c["ROBOT_LOG_ECHO"]))
-    cache = ReplyCache(Path(c["ROBOT_CACHE_PATH"]) if c["ROBOT_CACHE_PATH"] else None)
+    cache = ReplyCache(Path(c["ROBOT_CACHE_PATH"]) if c["ROBOT_CACHE_PATH"] else None,
+                       status_max_age_s=c["ROBOT_STATUS_CACHE_MAX_AGE_S"])
     kw = {} if now is None else {"now": now}
     srv = RobotServer(str(c["HOST_SERVER_HOST"]), int(c["HOST_SERVER_PORT"]), Forwarder(c), slog,
                       csv=CommandCsv(root, fb), cache=cache, **kw)
