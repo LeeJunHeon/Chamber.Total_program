@@ -237,4 +237,7 @@ PROGRESS = [
      "운영 DB 에 prisma/sql/ops2-ch12.sql 실행(DBeaver)·NAS 배포(deploy.sh)·업무 관리 확인(사람)"),    ("19", "done", "2026-11-23 포털 보안 패치(Next.js 16.4.6·React 19.2.9 — 노트북 화면 다시 빌드)·공정 txt 파일 이름(D426 — 점이 든 공정명에서 "
             "시각이 빠지던 것), ch12-web → main 합치기",
      "운영 DB 에 prisma/sql/ops2-ch12.sql 실행(DBeaver)·NAS 배포(deploy.sh)·업무 관리 확인(사람), v1 chamber_runtime 같은 이름 버그(v1 쪽 판단)"),
+    ("20", "done", "2026-12-15 v1 main da1986e 맞추기(v1 커밋 5개 — CH2 건·RF 연속 순서·use_thickness·RF 연속 보호·Power Select 자동)·"
+            "비교 기준(V1_BASE·골든·v1_main 사본·설정 변환 오류 0)·검토 결함 고침(D440~D448)·로봇 상태 캐시 나이 상한(D449), 웹 묶음 22·노트북 화면",
+     "실장비에서 RF 연속 보호 4가지·정리 중 DC/RF 끄기 확인·SET ON 실패 처리 관찰, ch12-web 웹 main 병합·NAS 배포(사람)"),
 ]
