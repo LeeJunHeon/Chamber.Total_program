@@ -1061,3 +1061,58 @@ DECISIONS += [
          where="v2/ch12/process_steps.py; v2/ch12/params/core.py; v2/ch12/recipe.py; v2/ch12/thickness.py; v2/ch12/safety_rules.py; "
                "v2/tools/convert_v1_config.py; v2/tests/test_power_select_auto.py·test_use_thickness.py·test_power_combo_rules.py"),
 ]
+
+DECISIONS += [
+    dict(id="D442", title="2026-12-15 공정 끝 정리 — DC1·DC2·RF 연속 끄기를 기다림(v1 cleanup 15 s), 한도 넘으면 RF ramp-down 은 그대로 둠",
+         decision="cleanup_devices 가 펄스와 함께 이번 런에 쓴 DC1·DC2·RF 연속(돌고 있거나 하강 중·끄기 미확인·이번 런에 켬)에 stop 을 보내고 "
+                  "결과를 v1 chamber_runtime 2-B 처럼 15 s(CLEANUP_TIMEOUT_S)까지 기다린다. 한도를 넘거나 0 W 미확인이면 v1 2-C 문구 그대로 "
+                  "'⚠ 정리 중 {이름} 출력 OFF 미확인 — 장비 출력 상태 확인 필요'(MAIN 로그·chat). v1 은 한도에서 남은 끄기 task 를 취소하지만 "
+                  "v2 는 RF ramp-down 을 끝까지 둔다(취소하면 하강 중인 출력이 그 값에 남는다 — PLC 가 끊겨 있으면 S38 이 돌아온 뒤 다시 끈다).",
+         reason="사용자 지시 2026-12-15(■3 a)", confirm=False,
+         where="v2/ch12/process_actions.py(cleanup_devices); v2/tests/test_safety_fixes.py"),
+    dict(id="D443", title="2026-12-15 DC·RF 연속 SET ON 실패 → 그 스텝 실패(v1 은 목표 도달을 끝없이 기다림)",
+         decision="DC1·DC2 SET ON 실패는 E701, RF 연속 SET ON 실패는 E707 로 그 스텝을 실패시킨다(정지 순서로 넘어감 — '시작 실패(사유) — 목표 "
+                  "출력에 도달할 수 없음'). 취소(CANCELLED)는 실패로 보지 않는다. v1 은 SET ON 결과를 보지 않아 도달 대기가 끝나지 않았다.",
+         reason="사용자 지시 2026-12-15(■3 b)", confirm=False,
+         where="v2/ch12/process_actions.py(_start_failed); v2/tests/test_safety_fixes.py"),
+    dict(id="D444", title="2026-12-15 worker 콜백·스레드 끝·1초 tick 예외 → INTERNAL_ERROR 사건, 시작 때 시스템 로그",
+         decision="worker 의 on_done·on_event 예외는 잡아서 INTERNAL_ERROR 사건(스레드는 계속), 스레드가 오류로 끝나면 connected=False·"
+                  "thread_exit 사건(INTERNAL_ERROR)·대기 중 요청은 LINK_DOWN 으로 돌려주고 그 뒤 submit 도 바로 LINK_DOWN. 1초 tick 의 묶기 시작·"
+                  "tick 훅·추가 열·닫기·싱크·PLC on_tick 은 system._call 로 감싼다. 프로그램 시작(main)은 outputs/app_log.setup_app_logging 을 "
+                  "먼저 부른다(시험 조립은 켜지 않음).",
+         reason="사용자 지시 2026-12-15(■3 c)", confirm=False,
+         where="v2/common/worker.py; v2/common/snapshot_bus.py; v2/ch12/system.py; v2/ch12/app.py; v2/ch12/outputs/app_log.py; "
+               "v2/ch12/web_schema.py(eventKinds internal_error·thread_exit — 묶음 22)"),
+    dict(id="D445", title="2026-12-15 웹 명령 잠금은 id 확인·기록에만, STOP·ALL STOP 은 기다리지 않음, 의도적 종료 표시는 파워를 끈 뒤 저장",
+         decision="uplink 의 _cmd_lock 은 명령 id 확인(이미 처리·처리 중 중복)과 결과 기록에만 잡는다. 급한 명령(core.LOCK_FREE — PROCESS_STOP·"
+                  "PC_STOP·TSP_STOP·ALL_STOP·POWER_OFF_ONLY)은 받은 스레드에서 바로 실행하고, 나머지는 명령 스레드(uplink-cmd)가 받은 순서대로. "
+                  "의도적 종료는 저널에 '의도적 종료'를 메모리에만 먼저 적고(note_exit — 그 사이 쓰기가 나가도 이어가지 않게) 파워를 끈 뒤 "
+                  "mark_exit 로 저장·동결한다(전: 파워 끄기 전에 저장).",
+         reason="사용자 지시 2026-12-15(■3 d)", confirm=False,
+         where="v2/ch12/uplink.py; v2/ch12/journal.py; v2/ch12/resume.py(intentional_exit); v2/tests/test_uplink.py; v2/tests/test_shutdown.py"),
+    dict(id="D446", title="2026-12-15 재시작 판단 중 — 로봇에는 running·E205, 정지 순서를 되살리지 못하면 그 부분만 끄고 가스 닫기",
+         decision="① _restart_pending 동안 그 챔버는 GET_SPUTTER_STATUS 에 running, 그 챔버를 쓰는 로봇 명령(START_SPUTTER·게이트·척 등)은 "
+                  "E205 '… 불가 — CHn 재시작 뒤 이어가기 판단 중'(v1 에 없는 상태). PC 는 cleaning. ② _fallback 은 그 부분이 켤 수 있는 D/A·드라이버·"
+                  "펄스(CH2 는 히터)만 끄고 가스를 닫는다(CH1·CH2 PLC 가스 밸브 Ar·O₂·N₂·Main 가스, PC 는 CH1 MFC 의 고른 채널 FLOW OFF — CH1 을 "
+                  "이어갔으면 건드리지 않음). 이미 이어간 부분은 그대로. ③ 판단은 결과 뒤에 확정(이어가기는 resume_from 성공 뒤) — 그 전 예외는 run 이 "
+                  "그 부분을 _fallback.",
+         reason="사용자 지시 2026-12-15(■3 f·g)", confirm=False,
+         where="v2/ch12/robot_base.py; v2/ch12/assembly.py; v2/ch12/pc_host.py; v2/ch12/resume.py; v2/tests/test_resume.py; v2/tests/test_safety_fixes.py"),
+    dict(id="D447", title="2026-12-15 PROCESS_ADJUST 메인 남은 시간 — 펄스 파워 변경으로 나뉜 메인은 전체 남은 시간",
+         decision="값 = 메인 전체 남은 시간(앞·뒤 구간 합). 변경 시점 앞(앞 구간이 돌거나 메인 전)이면 앞 구간은 그대로(변경 시점을 지킴), "
+                  "뒤 구간 = 값 − 앞 구간 남은 시간 — 값이 더 짧으면 ADJUST_OUT_OF_RANGE. 뒤 구간이 돌면 그 남은 시간 = 값. 확정된 ETA 는 메인 전체 "
+                  "남은 시간이 바뀐 만큼 옮긴다(아직 안 온 구간을 바꿀 때도 — 전: 지금 구간만). 메인이 끝났으면 ADJUST_NOT_APPLICABLE. 화면 값 = "
+                  "메인 전체 남은 시간, 레시피 값 = 조정 전 메인 길이.",
+         reason="사용자 지시 2026-12-15(■3 h)", confirm=False,
+         where="v2/ch12/process_adjust.py; v2/tests/test_process_free_control.py"),
+    dict(id="D448", title="2026-12-15 S32 즉시 끄기와 ramp-down 경합·끄기 결과 세기·기록 쓰기 실패 사건",
+         decision="① RF ramp-down 사슬(_ramp_step·_kick_step)을 stop 때 세대(_gen)에 묶었다 — S32 rf_zero_off·파워만 끄기·새 시작이 세대를 "
+                  "올리면 남은 하강 타이머가 0 W 뒤에 하강 값을 다시 쓰지 않고 옛 사슬의 끝 결과도 버린다(확인: 0 W 쓰기 재시도 사이에 89·88 … 을 "
+                  "다시 썼다). ② safety.power_off_only·resume.power_off_only 는 콜백 결과를 읽어 끝남(확인)·실패·결과 없음으로 나눠 센다(전: 실패도 "
+                  "'끝남') — 미확인이 있으면 S32 released 사건이 warn·이름 목록. ③ 1초 기록(Recorder)·v1 출력(RowFeed 쓰기 스레드) 쓰기 실패·큐 "
+                  "가득 참을 E908(디스크 쓰기 실패 — v1 은 정의만) 사건으로: 처음 한 번, 계속되면 60 s 마다 건수와 함께, 다시 되면 write_recovered.",
+         reason="사용자 지시 2026-12-15(■3 i)", confirm=False,
+         where="v2/ch12/drivers/rf.py; v2/ch12/safety.py(off_ok·off_tally); v2/ch12/resume.py; v2/common/recorder.py(FailNotice); "
+               "v2/ch12/outputs/base.py; v2/ch12/system.py; v2/ch12/web_schema.py(eventKinds write_failed·write_recovered — 묶음 22); "
+               "v2/tests/test_safety_fixes.py"),
+]

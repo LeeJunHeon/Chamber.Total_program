@@ -112,6 +112,9 @@ EXPORT_VERSION 을 올리고 아래 히스토리에 무엇이 바뀌었는지 �
      R: params RF 연속 안전장치 10개 RF_FOLLOW_GUARD_ENABLED·RF_FOLLOW_MAX_RATIO·RF_FOLLOW_MIN_MARGIN_W·RF_FOLLOW_WAIT_S·
      RF_REF_RATIO_GUARD_ENABLED·RF_REF_RATIO_AFTER_REACH·RF_REF_RATIO_MIN_W·RF_BLIND_REACH_CONSEC_ENABLED·RF_BLIND_REACH_CONSEC_N·
      RF_RAMPDOWN_FROM_ACTUAL_ENABLED(3c45884 — D440). S: params CH1_/CH2_PROCESS_POWER_SELECT_AUTO_ENABLED(기본 true, da1986e — D441).
+  22 2026-12-15 검토 결함 고침 — eventKinds 장비 worker 마다 internal_error(콜백 예외, main)·thread_exit(작업 스레드 끝 — 오류로 끝나면
+     error 레벨, detail)(D444), outputs·recorder 의 write_failed(E908 쓰기 실패 — 처음·계속 60 s 마다, main)·write_recovered(detail),
+     eventSources recorder(1초 기록)(D448).
 """
 from __future__ import annotations
 
@@ -127,7 +130,7 @@ from v2.ch12 import snapshot_fields as SF
 from v2.ch12 import web_blocks as WB
 from v2.ch12.hub import optional_module
 
-EXPORT_VERSION = 21
+EXPORT_VERSION = 22
 
 # 웹이 받는 공정 이벤트(엔진이 system.emit(source="process:<c>", kind, event=data) 로 내는 것 — hub 가 run_* 메시지로 바꾼다)
 EVENTS: tuple = (
@@ -195,6 +198,9 @@ EVENT_KINDS: tuple = (
     ("selfwatch", "keep_awake_on", "절전 막기 시작", _D), ("selfwatch", "keep_awake_off", "절전 막기 끝", _D),
     ("selfwatch", "power_settings", "장비 노트북 전원 설정", _M), ("selfwatch", "power_settings_unread", "전원 설정 읽기 실패", _D),
     ("outputs", "internal_error", "기록 출력 오류", _M),
+    # 2026-12-15 D448 — 1초 기록·v1 출력 쓰기 실패(E908 — 처음·계속 60 s 마다)·다시 됨
+    ("outputs", "write_failed", "기록 출력 쓰기 실패", _M), ("outputs", "write_recovered", "기록 출력 다시 됨", _D),
+    ("recorder", "write_failed", "1초 기록 쓰기 실패", _M), ("recorder", "write_recovered", "1초 기록 다시 됨", _D),
     ("uplink", "uplink_down", "웹 연결 끊김", _M), ("uplink", "uplink_up", "웹 연결 다시 됨", _M),
     ("uplink", "uplink_auth_failed", "웹 토큰 거부", _M), ("uplink", "uplink_conflict", "웹이 이 실행을 받지 않음", _M),
     ("uplink", "uplink_too_large", "웹이 받지 않는 큰 메시지", _M), ("uplink", "uplink_spool_full", "웹 보관함 가득", _M),
@@ -223,6 +229,8 @@ EVENT_KINDS: tuple = (
     (w, "long_outage", "장비 연결 오래 끊김", _M), (w, "timeout", "응답 없음", _D),
     (w, "recovered", "다시 응답", _M if w == "stm100" else _D),
     (w, "COMMAND_BLOCKED", "명령 막힘", _M),
+    # 2026-12-15 D444 — 콜백 예외(INTERNAL_ERROR)·작업 스레드 끝(오류면 error 레벨 — 경고·오류는 레벨로 늘 보임)
+    (w, "internal_error", "장비 처리 오류", _M), (w, "thread_exit", "작업 스레드 끝", _D),
 ))
 
 # 사건 출처(context.source) → 화면 이름(묶음 16 — 챔버K 묶음 21 eventSources 와 같은 모양). eventKinds 의 source 는 모두 여기에 있다(시험)
@@ -230,6 +238,7 @@ EVENT_SOURCES: tuple = (
     ("process", "공정"), ("safety", "안전"), ("heater", "히터"), ("plc", "PLC"), ("mfc", "MFC"), ("ig", "Ion Gauge"),
     ("dc", "DC Power"), ("rf", "RF Power"), ("dcpulse", "DC Pulse"), ("rfpulse", "RF Pulse"), ("tsp", "TSP"),
     ("stm100", "두께 모니터"), ("oes", "OES"), ("rga", "RGA"), ("selfwatch", "프로그램 감시"), ("outputs", "기록 출력"),
+    ("recorder", "1초 기록"),
     ("uplink", "웹 연결"), ("robot", "로봇"), ("robot_server", "로봇 서버"), ("robot_api", "로봇 내부 API"),
     ("command", "명령"), ("ui", "화면"), ("thickness", "두께"), ("camera", "카메라"),
 )

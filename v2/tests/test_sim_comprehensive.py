@@ -493,7 +493,7 @@ def test_ch2_heater_process(tmp_path):
 # ───────────── 두께 종료 공정 ─────────────
 THK = dict(base_pressure=1e-5, working_pressure=5, process_time=0, shutter_delay=0.05, thickness=3.0, dep_rate=0.05,
            use_ar=True, ar_flow=20, use_dc_pulse=True, dc_pulse_power=80, dc_pulse_freq=20, use_ms=True, use_g1=True,
-           tooling=100, density=2.0, z_factor=1.0, process_note="thk")
+           tooling=100, density=2.0, z_factor=1.0, process_note="thk", use_thickness=True)   # v1 main f602691
 
 
 def test_thickness_end_process(tmp_path):

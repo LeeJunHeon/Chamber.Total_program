@@ -184,19 +184,29 @@ class ProcessActions(ProcessEventsMixin):
     def _dc_dev(self, unit: int):
         return self.dc.get(unit)
 
+    def _start_failed(self, source: str, label: str, code: str, power: float):
+        """연속 전원 시작(start) 결과 — SET ON 실패·시작 거부면 그 단계를 실패로(v1 은 상태 줄만 쓰고 목표 도달을 끝없이
+        기다렸다 — 결함 고침). 'CANCELLED' 는 시작 중 정지가 먼저 온 것이라 실패로 세지 않는다(정지 경로가 처리)."""
+        def done(reason) -> None:
+            if reason is None or reason == "CANCELLED":
+                return
+            self._fail(source, f"{label} 시작 실패({reason}) — 목표 출력에 도달할 수 없음", code=code,
+                       meta={"stage": "set_on", "reason": reason, "ch": self.n, "power": power})
+        return done
+
     def _a_dc_power_set(self, step) -> None:
         d = self._dc_dev(1)
         if not d:
             self.log("DCpower", "이 챔버는 DC 연속 파워를 지원하지 않습니다.")
             return
-        d.start(float(step.value))
+        d.start(float(step.value), on_done=self._start_failed("DC Power", "DC1 SET ON", "E701", float(step.value)))
 
     def _a_dc2_power_set(self, step) -> None:
         d = self._dc_dev(2)
         if not d:
             self.log("DCpower2", "이 챔버는 DC 연속 파워 2호기를 지원하지 않습니다.")
             return
-        d.start(float(step.value))
+        d.start(float(step.value), on_done=self._start_failed("DC2 Power", "DC2 SET ON", "E701", float(step.value)))
 
     def _a_dc_power_stop(self, step) -> None:
         if self._dc_dev(1):
@@ -210,7 +220,7 @@ class ProcessActions(ProcessEventsMixin):
         if not self.rf:
             self.log("RFpower", "이 챔버는 RF 연속 파워를 지원하지 않습니다.")
             return
-        self.rf.start(float(step.value))
+        self.rf.start(float(step.value), on_done=self._start_failed("RF Power", "RF SET ON", "E707", float(step.value)))
 
     def _a_rf_power_stop(self, step) -> None:
         if self.rf:
@@ -537,7 +547,12 @@ class ProcessActions(ProcessEventsMixin):
     # ═══════════════════════ 공정 뒤 장비 정리(_stop_device_watchdogs 5308-5535 의 v2 몫) ═══════════════════════
     def cleanup_devices(self) -> None:
         """MFC(공유 보호)·전원 폴링 OFF → IG 대기 취소(같은 CH PC 사용 중이면 생략) → OES 정지 요청(기다리지 않음) →
-        펄스 OFF 안전망(cleanup — 끝날 때까지 최대 DCP_CLEANUP_OFF_WAIT_S) → 펄스 포트 해제 → 카메라 떠남.
+        펄스·연속 전원 OFF 안전망(cleanup — 결과를 기다림) → 펄스 포트 해제 → 카메라 떠남.
+        연속 전원(DC1·DC2·RF): v1 정리처럼 cleanup(0 W 확인 → SET OFF, RF 는 ramp-down 뒤)을 보내고 결과를 기다린다 —
+        이미 꺼진 장비(이번 공정에 켠 적 없음·0 W 확인 끝)는 다시 보내지 않고, 진행 중인 RF ramp-down 은 그 결과를 기다린다.
+        기다리는 한도는 v1 cleanup_timeout_s 15 s(펄스와 같이 — chamber_runtime 2-B). 넘기면 '⚠ device cleanup timeout' 줄,
+        미확인(0 W 미확인·한도 넘김)이면 '⚠ 정리 중 … 출력 OFF 미확인' 경고(v1 2-C 와 같은 글). v1 은 한도를 넘긴 정리를 취소하지만
+        v2 는 진행 중인 끄기(RF ramp-down)를 그대로 둔다 — 중간 출력에 멈추지 않게(PLC 끊김이면 돌아온 뒤 S38 이 다시 끈다).
         v2 는 MFC·IG 연결을 끊지 않는다(1초 읽기 — 상시 연결 D37) — 대기열·상태만 정리."""
         mp = self.sys.shared.mfc[self.ch]
         others = self.mfc_others()
@@ -580,18 +595,37 @@ class ProcessActions(ProcessEventsMixin):
                     self.e.clock.notify()
                 d.cleanup(on_done=fin)
                 pending.append((nm, box))
+        for d, nm in ((self.dc.get(1), "DC Power"), (self.dc.get(2), "DC Power2"), (self.rf, "RF Power")):
+            if d is None or not self._power_needs_off(d):
+                continue
+            box = {"done": False, "unconf": False}
+
+            def pfin(reason, b=box) -> None:
+                b["done"], b["unconf"] = True, reason is not None
+                self.e.clock.notify()
+            d.stop(on_done=pfin)
+            pending.append((nm, box))
         if pending:
-            ok = self.e.clock.wait_until(self.e.clock.monotonic() + 15.0, lambda: all(b["done"] for _, b in pending))
+            ok = self.e.clock.wait_until(self.e.clock.monotonic() + self.CLEANUP_TIMEOUT_S,
+                                         lambda: all(b["done"] for _, b in pending))
             if not ok:
                 self.log("MAIN", f"⚠ device cleanup timeout: {[nm for nm, b in pending if not b['done']]!r}")
             for nm, b in pending:
-                if b["unconf"]:
+                if b["unconf"] or not b["done"]:            # 대기 한도로 결과가 없는 OFF 도 미확인(v1 2-C)
                     w = f"⚠ 정리 중 {nm} 출력 OFF 미확인 — 장비 출력 상태 확인 필요"
                     self.log("MAIN", w)
                     self.e.chat(w)
         self.sys.shared.pulse.release_chamber(self.ch)
         self.run_use(False)
         self.camera_leave()
+
+    CLEANUP_TIMEOUT_S = 15.0      # v1 chamber_runtime 2-B cleanup_timeout_s
+
+    @staticmethod
+    def _power_needs_off(d) -> bool:
+        """정리 때 끄기를 보낼지 — 켜져 있음·ramp-down 중·이번 공정에 켠 뒤 0 W 확인이 안 됨·끄기 미확인."""
+        return bool(getattr(d, "running", False) or getattr(d, "ramping_down", False)
+                    or getattr(d, "output_off_unconfirmed", False) or d.used_this_run())
 
     # ═══════════════════════ 공유 MFC 사용자(v1 runtime_state run_users — _on_process_status_changed 3232-3247) ═══════════════════════
     def mfc_others(self) -> set:

@@ -5,7 +5,11 @@
 (ProcEvent "adjust": 장비·항목·이전 → 새 값·출처·결과·사유). 항목 표는 blocks.ADJUST_ITEMS(스텝 ref 로 찾는다).
 - 지금 쓰기: MFC 유량 FLOW_SET(그 채널 — 확인은 v1 FLOW_SET 확인 경로)·SP1_SET, DC·DC2·RF 연속 새 목표(드라이버 목표값 —
   보정·램프가 따라간다), DC Pulse·RF Pulse set_reference_power(REF_POWER 확인), 히터 apply_target(공정 소유 유지),
-  메인 남은 시간(지금 DELAY 남은 시간 = 값), 지금 대기 끝내기(skip_wait = 그 블록 건너뛰기와 같은 정리).
+  메인 남은 시간(값 = 메인 전체 남은 시간 — 아래), 지금 대기 끝내기(skip_wait = 그 블록 건너뛰기와 같은 정리).
+- 메인 남은 시간: 메인이 펄스 파워 변경 시점에서 둘로 나뉘면(process_steps.main_steps change — 앞 구간·뒤 구간 두 DELAY) 값은
+  두 구간을 합친 남은 시간이다. 변경 시점 앞이면(앞 구간이 돌고 있거나 메인 전) 앞 구간은 그대로 두고(변경 시점을 지킴) 뒤 구간
+  = 값 − 앞 구간 남은 시간(값이 더 짧으면 ADJUST_OUT_OF_RANGE 거부), 뒤 구간이 돌고 있으면 그 남은 시간 = 값. ETA(확정된 종료
+  예정)는 메인 전체 남은 시간이 바뀐 만큼 같이 옮긴다(아직 안 온 구간을 바꿀 때도). 메인이 끝났으면 ADJUST_NOT_APPLICABLE.
 - 블록 건너뛰기: 블록 정의 skippable 일 때만(아니면 SKIP_NOT_ALLOWED) — 정리(skip_cleanup) 후 그 블록 마지막 스텝 뒤로.
 - 일시정지·재개: 블록 정의 pausable 일 때만(PAUSE_NOT_ALLOWED). 대기류 = 타이머 정지(남은 시간 유지, ETA 같이 늦춤),
   파워 켜기 = 아직 안 보낸 파워 명령을 보내지 않고 지금 출력 유지(재개하면 이어서). 히터 SOAK 정지는 히터 엔진 쪽 기능이 없어
@@ -26,6 +30,7 @@ from v2.ch12 import process_steps as PS
 from v2.ch12.process_list import USE_KEYS, derive_params, plan_runs
 
 _CH = {"ar_flow": 1, "o2_flow": 2, "n2_flow": 3}
+MAIN_KEY = "process.main_remaining"
 _TIMER_BLOCKS = ("wait", "main", "test", "row_delay")
 
 
@@ -33,6 +38,7 @@ class AdjustMixin:
     def _init_adjust(self) -> None:
         self.overrides: Dict[str, Any] = {}
         self.adjusted: Dict[str, dict] = {}
+        self._main_recipe: Dict[Any, float] = {}            # 런마다 메인 전체 길이(초, 조정 전 구간 합 — 화면 '레시피 값')
         self.reject_detail = ""
         self._abort_code: Optional[str] = None
         self._stop_user = True
@@ -115,6 +121,8 @@ class AdjustMixin:
         if not past and not fut:
             self._rec(device, item, None, value, source, "rejected", "ADJUST_NOT_USED", by)
             return "ADJUST_NOT_USED"
+        if ai.key == MAIN_KEY:
+            return self._adjust_main_remaining(ai, float(value), source, by)
         v = float(value)
         old = self.overrides.get(ai.key)
         if old is None:
@@ -209,12 +217,65 @@ class AdjustMixin:
                 return False
             h.apply_target(v, owner="process", on_done=lambda ok, why="": confirm(None if ok else (why or "FAILED")))
             return True
-        if key == "process.main_remaining":
-            cur = self.runner.current
-            if cur is not None and cur.ref == key and self.runner.cd is not None:
-                self.runner.set_remaining(v)
-                return True
         return False
+
+    # ── 메인 남은 시간(앞·뒤 구간) ──
+    def main_remaining_parts(self):
+        """(돌고 있는 메인 구간의 남은 초 — 메인 구간이 돌고 있지 않으면 None, 아직 안 한 메인 구간 스텝들)."""
+        r = self.runner
+        _past, fut = self._ref_steps(MAIN_KEY)
+        cur = r.current
+        left = None
+        if cur is not None and cur.ref == MAIN_KEY:
+            left = r.remaining_s()
+            if left is None:                                # 구간에 막 들어가 타이머가 아직 없음 — 그 구간 전체
+                left = float(self._step_value(cur) or 0.0)
+        return left, fut
+
+    def main_remaining_total(self) -> Optional[float]:
+        """메인 전체 남은 시간(초) — 돌고 있는 구간의 남은 초 + 아직 안 한 구간 합. 메인이 끝났으면 None."""
+        left, fut = self.main_remaining_parts()
+        if left is None and not fut:
+            return None
+        return (left or 0.0) + sum(float(self._step_value(s) or 0.0) for s in fut)
+
+    def _main_recipe_s(self) -> Optional[float]:
+        """메인 전체 길이(조정 전 — 처음 본 구간 합을 런마다 기억)."""
+        past, fut = self._ref_steps(MAIN_KEY)
+        if not past and not fut:
+            return None
+        return self._main_recipe.setdefault(self.run_id, sum(float(self._step_value(x) or 0.0) for x in past + fut))
+
+    def _adjust_main_remaining(self, ai, v: float, source: str, by: Optional[str]) -> Optional[str]:
+        r = self.runner
+        self._main_recipe_s()                               # 바꾸기 전 길이를 기억(화면 레시피 값)
+        left, fut = self.main_remaining_parts()
+        old = self.main_remaining_total()
+        if old is None:
+            self.reject_detail = "메인 공정이 이미 끝남"
+            self._rec(ai.device, ai.item, None, v, source, "rejected", "ADJUST_NOT_APPLICABLE", by)
+            return "ADJUST_NOT_APPLICABLE"
+        old = round(old, 1)
+        live = left is not None
+        if live and not fut:                                # 나뉘지 않은 메인·뒤 구간이 돌고 있음 — 그 남은 시간 = 값(ETA 같이)
+            r.set_remaining(v)
+        else:
+            keep = (left or 0.0) + sum(float(self._step_value(s) or 0.0) for s in fut[:-1])   # 변경 시점까지(그대로)
+            if fut[:-1] or live:
+                if v < keep - 1e-6:
+                    self.reject_detail = (f"메인 남은 시간 {v:g} s < 파워 변경 시점까지 남은 {keep:.0f} s — 변경 전 구간보다 "
+                                          f"짧게 줄일 수 없음(변경 시점 뒤에 다시 줄이거나 지금 블록 건너뛰기)")
+                    self._rec(ai.device, ai.item, old, v, source, "rejected", "ADJUST_OUT_OF_RANGE", by)
+                    return "ADJUST_OUT_OF_RANGE"
+            last = fut[-1]
+            prev = float(self._step_value(last) or 0.0)
+            self._set_step_value(last, max(0.0, v - keep))
+            with r.lk:
+                r.eta.shift(max(0.0, v - keep) - prev)      # 확정된 종료 예정도 같은 만큼(아직 확정 전이면 그대로 — 확정 때 합산)
+        self.overrides[ai.key] = v
+        self.adjusted[ai.key] = {"by": by, "t": self.clock.wall(), "source": source}
+        self._rec(ai.device, ai.item, old, v, source, "applied" if live else "scheduled", None, by)
+        return None
 
     def adjust_state(self) -> Optional[list]:
         """항목마다 {device, item, value, recipe, adjusted, scope} — 공정 밖이면 None."""
@@ -224,12 +285,16 @@ class AdjustMixin:
         for ai in BK.ADJUST_ITEMS:
             past, fut = self._ref_steps(ai.key)
             scope = "live" if past and (ai.device != "process") else "future" if fut else ("done" if past else "unused")
-            if ai.key == "process.main_remaining":
+            if ai.key == MAIN_KEY:
                 cur = self.runner.current
                 scope = "live" if cur is not None and cur.ref == ai.key else ("future" if fut else "unused")
             recipe = self._step_value((past or fut)[-1] if past else fut[0]) if (past or fut) else None
-            val = self.runner.remaining_s() if scope == "live" and ai.key == "process.main_remaining" else \
-                self.overrides.get(ai.key, recipe)
+            if ai.key == MAIN_KEY:                           # 메인 전체(앞·뒤 구간 합) — 레시피 값도 구간 합
+                recipe = self._main_recipe_s()
+                tot = self.main_remaining_total()
+                val = tot if scope == "live" else (self.overrides.get(ai.key, tot) if scope == "future" else None)
+            else:
+                val = self.overrides.get(ai.key, recipe)
             out.append({"device": ai.device, "item": ai.item, "value": val, "recipe": recipe, "scope": scope, "max": self.adjust_max(ai),
                         "adjusted": dict(self.adjusted[ai.key]) if ai.key in self.adjusted else None,
                         "stepping": self.gas_stepping_state(ai.key)})          # 규칙 C — 흐르는 중 단계 진행(없으면 None)

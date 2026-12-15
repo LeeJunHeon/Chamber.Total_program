@@ -29,6 +29,9 @@
 - 공정이 없을 때 켜졌는데 파워가 남아 있으면(1초 행 PLC dcv_set_*·dcv_write_*) 파워만 끈다 — 4단계 안전 규칙(system.safety)에
   power_off_only 가 있으면 그것을, 첫 읽기 정리(first_read — 챔버K S51)가 있으면 그쪽에 맡기고, 없으면 이 모듈의 power_off_only.
   펄스 전원은 포트를 잡아야 읽을 수 있어 '공정 없음' 시작에서는 보지 않는다(공정 중이었으면 정지 순서가 끈다).
+- 엔진으로 정지 순서를 되살리지 못했거나 판단 중 오류(_fallback): 그 부분이 켤 수 있는 D/A·펄스(CH2 는 히터도)만 끄고 가스를 닫는다
+  (CH1·CH2 = PLC 가스 밸브 Ar·O₂·N₂·Main 가스, PC = CH1 MFC 의 고른 채널 FLOW OFF) — 이미 이어간 부분의 출력·드라이버·가스는 그대로.
+  판단은 결과 뒤에 확정한다(이어가기는 resume_from 성공 뒤) — 그 전에 예외가 나면 run 이 그 부분을 _fallback 으로 확정.
 
 의도적 종료(intentional_exit — 콘솔 닫기·Ctrl+C·로그오프·윈도우 종료·SIGTERM)
   저널에 먼저 '의도적 종료'를 적고(이어가지 않게) → 공정 중이면 공정을 멈추고(run_end error PROGRAM_EXIT — 챔버: program_exit,
@@ -211,53 +214,102 @@ def residual_indices(system, now: Callable[[str], Any]) -> List[int]:
     return out
 
 
+GAS_VALVES = {1: ("AR", "O2", "MAIN"), 2: ("AR", "O2", "N2", "MAIN")}     # 챔버 공정이 여닫는 PLC 가스 밸브(Main 가스 = MAIN_n_GAS_SW)
+
+
 def power_off_only(system, why: str = "PROGRAM_EXIT", wait_s: float = FORCE_DEADLINE_S, *, heater: bool = True,
-                   plc_idx: Optional[Iterable[int]] = None, pulses: bool = True,
+                   plc_idx: Optional[Iterable[int]] = None, pulses: Any = True, drivers: Optional[Iterable[Any]] = None,
+                   gas: Iterable[int] = (), flows: Iterable[Tuple[Any, int]] = (),
                    log: Optional[Callable[[str], None]] = None) -> Dict[str, Any]:
     """파워 출력만 끈다 — PLC D/A 0 W → SET OFF(safety 요청), 잡혀 있는 DC Pulse·RF Pulse 확인형 OFF, 히터 RUN=0.
-    PLC 릴레이(펌프·밸브·가스 차단밸브·셔터)·MFC 는 건드리지 않는다. 엔진은 건드리지 않는다(공정 중단은 부르는 쪽).
+    고르기: plc_idx(D/A 채널, None = 전부) · drivers(제어 루프를 멈출 DC·RF 연속 드라이버, None = 전부) ·
+    pulses(True = 두 챔버 · False · 챔버 이름 묶음) · gas(PLC 가스 밸브 Ar·O₂·N₂(CH2)·Main 가스를 닫을 챔버 번호) ·
+    flows(MFC FLOW OFF 할 (드라이버, 채널) — 플라즈마 클리닝 가스). 기본은 가스·밸브·셔터·MFC 를 건드리지 않는다.
+    엔진은 건드리지 않는다(공정 중단은 부르는 쪽). 결과: done(끄기 확인)·failed(실패·미확인)·pending(한도 안에 결과 없음).
     의도적 종료는 4단계 안전 규칙(S32 safety.power_off_only)이 있으면 그것을 쓴다(intentional_exit) — 이 함수는 그 대체·
-    재시작 정지를 되살리지 못한 챔버의 비상 끄기·시작 때 남은 파워(안전 규칙이 없을 때)용."""
+    재시작 정지를 되살리지 못한 부분의 비상 끄기(_fallback — 그 부분만)·시작 때 남은 파워(안전 규칙이 없을 때)용."""
+    from v2.ch12.safety import off_ok, off_tally
     clk = system.clock
     t0 = clk.monotonic()
-    done: Dict[str, bool] = {}
+    done: Dict[str, Optional[bool]] = {}
     sent: List[str] = []
 
     def cb(name):
-        done[name] = False
+        done[name] = None
         sent.append(name)
 
         def fin(*a):
-            done[name] = True
+            done[name] = off_ok(*a)
             clk.notify()
         return fin
-    for d in list(system.dc.values()) + [system.rf.get("ch2"), system.rf.get("pc")]:
+
+    def go(name, fn):
+        f = cb(name)
+        try:
+            fn(f)
+        except Exception as e:                             # 보내지도 못함 — 실패로 센다(다른 끄기는 계속)
+            done[name] = False
+            if log is not None:
+                log(f"{name} 보내기 실패: {e!r}")
+    all_drv = list(system.dc.values()) + [system.rf.get("ch2"), system.rf.get("pc")]
+    for d in (all_drv if drivers is None else list(drivers)):
         if d is not None:                                  # 제어 루프(보정·램프)가 다시 쓰지 않게
             d._gen += 1
             d.running = d.polling = False
             if hasattr(d, "ramping_down"):
                 d.ramping_down = False
+    plc = getattr(system, "plc", None)
     for k in (power_indices(system) if plc_idx is None else list(plc_idx)):
         nm = DCV_NAMES.get(k, f"DCV{k}")
-        system.plc.power_write(0.0, family="DCV", write_idx=k, kind="safety", source="SYS", on_done=cb(f"{nm} 0 W"))
-        system.plc.power_enable(False, family="DCV", set_idx=k, kind="safety", source="SYS", on_done=cb(f"{nm} SET OFF"))
-    if pulses:
-        for ch in CHAMBER_PARTS:
-            dp, rp = system.dcpulse.get(ch), system.rfpulse.get(ch)
-            if dp is not None and dp.worker is not None:
-                dp.output_off(on_done=cb(f"{ch.upper()} DC Pulse OFF"))
-            if rp is not None and rp.worker is not None:
-                rp.stop_process(on_done=cb(f"{ch.upper()} RF Pulse OFF"))
+        go(f"{nm} 0 W", lambda f, k=k: plc.power_write(0.0, family="DCV", write_idx=k, kind="safety", source="SYS", on_done=f))
+        go(f"{nm} SET OFF", lambda f, k=k: plc.power_enable(False, family="DCV", set_idx=k, kind="safety", source="SYS",
+                                                            on_done=f))
+    chs = CHAMBER_PARTS if pulses is True else (tuple(pulses) if pulses else ())
+    for ch in chs:
+        dp, rp = system.dcpulse.get(ch), system.rfpulse.get(ch)
+        if dp is not None and dp.worker is not None:
+            go(f"{ch.upper()} DC Pulse OFF", lambda f, dp=dp: dp.output_off(on_done=f))
+        if rp is not None and rp.worker is not None:
+            go(f"{ch.upper()} RF Pulse OFF", lambda f, rp=rp: rp.stop_process(on_done=f))
     h = J.heater_of(system) if heater else None
     if h is not None and hasattr(h, "shutdown"):
-        h.shutdown(on_done=cb("히터 RUN=0"))
+        go("히터 RUN=0", lambda f: h.shutdown(on_done=f))
+    for n in gas:
+        for g in GAS_VALVES.get(int(n), ()):
+            go(f"CH{int(n)} {g} 가스 닫기", lambda f, n=n, g=g: plc.gas(int(n), g, on=False, source="SYS", on_done=f))
+    for m, c in flows:
+        if m is not None:
+            go(f"MFC ch{int(c)} FLOW OFF", lambda f, m=m, c=c: m.flow_off(int(c), on_done=lambda _k, r, _d: f(r)))
     t_sent = clk.monotonic() - t0
-    clk.wait_until(t0 + float(wait_s), lambda: all(done.values()))
-    res = {"why": why, "sent": sent, "done": [k for k, v in done.items() if v], "sent_s": round(t_sent, 3),
-           "elapsed_s": round(clk.monotonic() - t0, 3)}
+    clk.wait_until(t0 + float(wait_s), lambda: all(v is not None for v in done.values()))
+    tally = off_tally(done)
+    res = {"why": why, "sent": sent, **tally, "sent_s": round(t_sent, 3), "elapsed_s": round(clk.monotonic() - t0, 3)}
     if log is not None:
-        log(f"파워만 끄기({why}) — 보냄 {sent}, 끝남 {res['done']}, {res['elapsed_s']:.2f} s")
+        bad = tally["failed"] + tally["pending"]
+        log(f"파워만 끄기({why}) — 보냄 {sent}, 끝남 {tally['done']}, {res['elapsed_s']:.2f} s"
+            + (f" — ⚠ 미확인 {bad}(실패 {tally['failed']}, 결과 없음 {tally['pending']}) — 장비 출력 확인 필요" if bad else ""))
     return res
+
+
+def part_power(system, part: str, resumed: Iterable[str] = (), gas_idx: Any = None) -> Dict[str, Any]:
+    """재시작 정리(_fallback) — 그 부분이 켤 수 있는 것만 고른다(이미 이어간 부분은 건드리지 않게):
+    ch1 = CH1 DC Pulse·RF Pulse + CH1 가스 밸브 · ch2 = D/A DC1·CH2 RF·DC2 + 그 드라이버 + CH2 펄스 + 히터 + CH2 가스 밸브 ·
+    pc = D/A PC RF + PC RF 드라이버 + 플라즈마 클리닝 가스(CH1 MFC 의 고른 채널 FLOW OFF — CH1 을 이어가지 않았을 때만) ·
+    tsp = 파워 출력 없음(TSP OFF 는 부르는 쪽)."""
+    none: Dict[str, Any] = dict(plc_idx=[], drivers=[], pulses=(), gas=(), flows=(), heater=False)
+    idx = power_indices(system)
+    if part == "ch1":
+        return dict(none, pulses=("ch1",), gas=(1,))
+    if part == "ch2":
+        drv = [d for d in (system.dc.get(1), system.dc.get(2), system.rf.get("ch2")) if d is not None]
+        return dict(none, plc_idx=[k for k in idx if k in (0, 2, 3)], drivers=drv, pulses=("ch2",), gas=(2,), heater=True)
+    if part == "pc":
+        flows = []
+        m = (getattr(system, "mfc", {}) or {}).get("ch1")
+        if gas_idx and m is not None and "ch1" not in set(resumed):
+            flows.append((m, int(gas_idx)))
+        return dict(none, plc_idx=[1], drivers=[d for d in (system.rf.get("pc"),) if d is not None], flows=flows)
+    return none
 
 
 # ───────────── 재시작 판단 ─────────────
@@ -282,7 +334,8 @@ class ResumeManager:
         self.say = log or (lambda m: None)
         self.old: Dict[str, Dict[str, Any]] = {}
         self.active: Dict[str, dict] = {}
-        self.decisions: Dict[str, Dict[str, Any]] = {}
+        self.decisions: Dict[str, Dict[str, Any]] = {}     # 확정된 판단(이어감·정지·대체) — 이어가기는 resume_from 성공 뒤에만
+        self._pending: Dict[str, Dict[str, Any]] = {}      # 판단 중(확정 전) — 그 사이 오류면 run 이 _fallback 으로 확정
         self.residual: Optional[Dict[str, Any]] = None
         self.rows = 0
         self.done = False
@@ -494,7 +547,7 @@ class ResumeManager:
                 "adopted": adopted, "rewrite_block": st.get("resume_mode") == "rewrite"}
         dec = {"part": ch, "run_id": doc.get("run_id"), "gap_s": gap, "checks": checks, "resume": ok, "adopted": adopted,
                "mode": st.get("resume_mode")}
-        self.decisions[ch] = dec
+        self._pending[ch] = dec                        # 확정은 결과 뒤 — resume_from 이 예외면 run 이 이 부분을 _fallback 한다
         if eng is None:
             dec.update(resume=False, result="no_engine")
             self._fallback(ch, "엔진 없음")
@@ -504,6 +557,7 @@ class ResumeManager:
         why = eng.resume_from(st, gap_now, plan) if ok else None
         if ok and why is None:
             dec["result"] = "resumed"
+            self.decisions[ch] = self._pending.pop(ch)
             self.say(f"{ch} 이어감({st.get('resume_mode')}) — 공백 {gap_now:.1f} s")
             return
         if why:
@@ -518,12 +572,21 @@ class ResumeManager:
         self.say(f"{ch} 이어가지 않음 — " + "; ".join(f"{c[0]}: {c[2]}" for c in plan["reasons"] if not c[1]))
         if why2 is not None:
             self._fallback(ch, f"정지 순서를 되살리지 못함: {why2}")
+        else:
+            self.decisions[ch] = self._pending.pop(ch)
 
     def _fallback(self, part: str, why: str) -> None:
-        """엔진으로 정지 순서를 되살리지 못함 — 파워만 끄고 run_end error PROGRAM_RESTART 를 직접 낸다."""
+        """엔진으로 정지 순서를 되살리지 못함(또는 판단 오류) — 그 부분이 켤 수 있는 파워·펄스만 끄고 가스를 닫은 뒤
+        run_end error PROGRAM_RESTART 를 직접 낸다. 이미 이어간 부분(다른 챔버·PC)의 출력·가스는 건드리지 않는다(part_power)."""
         doc = self.active.get(part) or {}
-        self.decisions.setdefault(part, {"part": part, "run_id": doc.get("run_id"), "resume": False})["result"] = "fallback"
-        power_off_only(self.sys, "PROGRAM_RESTART", heater=(part == "ch2"), log=self.say)
+        dec = self.decisions.get(part) or self._pending.pop(part, None) or {"part": part, "run_id": doc.get("run_id")}
+        dec.update(result="fallback", resume=False)
+        self.decisions[part] = dec
+        resumed = [p for p, d in self.decisions.items() if d.get("result") == "resumed"]
+        sel = part_power(self.sys, part, resumed, gas_idx=(doc.get("state") or {}).get("gas_idx"))
+        dec["power_off"] = power_off_only(self.sys, "PROGRAM_RESTART", log=self.say, **sel)
+        if part == "tsp":
+            self._tsp_off()
         self._emit_end(part, doc.get("run_id"), f"재시작 — {why}")
 
     def _emit_end(self, part: str, run_id: Optional[str], text: str, gap: Optional[float] = None) -> None:
@@ -546,7 +609,7 @@ class ResumeManager:
         ok = all(c[1] for c in checks)
         dec = {"part": part, "run_id": doc.get("run_id"), "gap_s": gap, "checks": checks, "resume": ok,
                "mode": st.get("resume_mode")}
-        self.decisions[part] = dec
+        self._pending[part] = dec                      # 확정은 결과 뒤(_chamber 와 같게)
         eng = self.sys.engine(part)
         if ok and eng is not None:
             gap_now, _ = J.gap_of(doc, self.clock)
@@ -556,6 +619,7 @@ class ResumeManager:
             why = eng.resume_from(st, gap_now, {"reasons": checks})
             if why is None:
                 dec["result"] = "resumed"
+                self.decisions[part] = self._pending.pop(part)
                 if part == "tsp":
                     self.sys.emit("engine:tsp", "resumed", f"복구됨(공백 {gap_now:.0f} s)", level="warn", code="RESUMED",
                                   event={"run_id": doc.get("run_id"), "gap_s": round(gap_now, 1), "name": "tsp",
@@ -594,6 +658,7 @@ class ResumeManager:
         gap, base = self.conditions("pc", doc)
         if checks is None:
             checks = base + [("pc", False, "플라즈마 클리닝을 이어가지 않음")]
+        self._pending.pop("pc", None)
         self.decisions["pc"] = {"part": "pc", "run_id": doc.get("run_id"), "gap_s": gap, "resume": False,
                                 "checks": checks, "result": "stopped", "mode": st.get("resume_mode")}
         eng = self.sys.engine("pc")
@@ -611,35 +676,42 @@ class ResumeManager:
                 eng.shutdown_rest_devices()
         except Exception as e:
             self.say(f"PC 재시작 정지 오류: {e!r}")
-            power_off_only(self.sys, "PROGRAM_RESTART", heater=False, pulses=False, plc_idx=[1], log=self.say)
+            resumed = [p for p, d in self.decisions.items() if d.get("result") == "resumed"]
+            power_off_only(self.sys, "PROGRAM_RESTART", log=self.say,       # PC 것만(이어간 챔버의 드라이버는 그대로)
+                           **part_power(self.sys, "pc", resumed, gas_idx=st.get("gas_idx")))
         self._emit_end("pc", doc.get("run_id"), f"재시작(공백 {gap:.0f} s) — 플라즈마 클리닝 안전 정지", gap)
 
     def _stop_tsp(self, doc: dict, checks: Optional[List[Check]] = None) -> None:
         gap, base = self.conditions("tsp", doc)
         if checks is None:
             checks = base + [("tsp", False, "TSP 를 이어가지 않음")]
+        self._pending.pop("tsp", None)
         self.decisions["tsp"] = {"part": "tsp", "run_id": doc.get("run_id"), "gap_s": gap, "resume": False,
                                  "checks": checks, "result": "stopped", "mode": (doc.get("state") or {}).get("resume_mode")}
-        tsp = getattr(self.sys, "tsp", None)
+        self._tsp_off()
+        self._emit_end("tsp", doc.get("run_id"), f"재시작(공백 {gap:.0f} s) — TSP 안전 정지(TSP OFF·IG OFF)", gap)
 
-        def call(submit, t=10.0):
-            box: List[Any] = []
-            submit(lambda *a: (box.append(a), self.clock.notify()))
-            self.clock.wait_until(self.clock.monotonic() + t, lambda: bool(box))
-            return box[0] if box else None
+    def _call_dev(self, submit, t: float = 10.0):
+        box: List[Any] = []
+        submit(lambda *a: (box.append(a), self.clock.notify()))
+        self.clock.wait_until(self.clock.monotonic() + t, lambda: bool(box))
+        return box[0] if box else None
+
+    def _tsp_off(self) -> None:
+        """TSP OFF·닫기, CH1 을 이어가지 않았으면 CH1 IG OFF(TSP 정지·대체 공통)."""
+        tsp = getattr(self.sys, "tsp", None)
         if tsp is not None:
             try:
                 tsp.begin_use()
-                call(lambda cb: tsp.off(on_done=cb))
+                self._call_dev(lambda cb: tsp.off(on_done=cb))
                 tsp.end_use(close=False)
-                call(lambda cb: tsp.close(on_done=cb))
+                self._call_dev(lambda cb: tsp.close(on_done=cb))
             except Exception as e:
                 self.say(f"TSP 재시작 정지 오류: {e!r}")
         if (self.decisions.get("ch1") or {}).get("result") != "resumed":
-            ig = self.sys.ig.get("ch1")
+            ig = (getattr(self.sys, "ig", {}) or {}).get("ch1")
             if ig is not None:
-                call(lambda cb: ig.ensure_off(on_done=cb))
-        self._emit_end("tsp", doc.get("run_id"), f"재시작(공백 {gap:.0f} s) — TSP 안전 정지(TSP OFF·IG OFF)", gap)
+                self._call_dev(lambda cb: ig.ensure_off(on_done=cb))
 
     # ── 공정이 없을 때 남은 파워 ──
     def _residual(self, now: Callable[[str], Any]) -> None:
@@ -671,19 +743,21 @@ _EXIT_LOCK = threading.Lock()
 
 def intentional_exit(system, journal: Optional[J.Journal], why: str, wait_s: float = FORCE_DEADLINE_S,
                      log: Optional[Callable[[str], None]] = None) -> Optional[Dict[str, Any]]:
-    """의도적 종료 — 저널 표시 먼저 → 공정 중단(PROGRAM_EXIT) → 파워만 끔 → 저널 마지막 쓰기. 두 번째 부름은 None."""
+    """의도적 종료 — 저널 표시(메모리만, note_exit) → 공정 중단(PROGRAM_EXIT) → 파워만 끔 → 저널 표시 쓰기(mark_exit — 동기 쓰기·
+    1초 쓰기 멈춤). 저널 디스크 쓰기는 파워를 끈 뒤에 — 느린 디스크·잠금이 파워 끄기를 늦추지 않게(검토 결함 d). 끄는 도중 죽으면
+    1초 쓰기가 이미 실은 표시로 다음 시작이 이어가지 않는다. 두 번째 부름은 None."""
     if not _EXIT_LOCK.acquire(blocking=False):
         return None
     try:
         if journal is not None and journal.exit is not None:
             return None
         if journal is not None:
-            journal.mark_exit(why)
+            journal.note_exit(why)
         f = getattr(getattr(system, "safety", None), "power_off_only", None)
         if callable(f):                                    # 4단계 S32 — 공정 붙잡기(PROGRAM_EXIT)·파워만 끄기를 한 곳에서
             res = dict(f(why, wait_s) or {}, by="safety")
             if journal is not None:
-                journal.write_final()
+                journal.mark_exit(why)
             if log is not None:
                 log(f"의도적 종료({why}) — S32 {res.get('sent')} · 끝남 {res.get('done')}")
             return res
@@ -699,7 +773,7 @@ def intentional_exit(system, journal: Optional[J.Journal], why: str, wait_s: flo
         res = power_off_only(system, why, wait_s, log=log)
         res["process_was_running"] = was
         if journal is not None:
-            journal.write_final()
+            journal.mark_exit(why)
         return res
     finally:
         _EXIT_LOCK.release()

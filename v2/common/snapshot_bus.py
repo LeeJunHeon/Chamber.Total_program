@@ -217,12 +217,16 @@ class TickLoop:
 
     def __init__(self, clock, bus: SnapshotBus, sinks: Sequence[Callable[[Dict[str, Any]], None]] = (),
                  extra_fn: Optional[Callable[[Tick], Dict[str, Any]]] = None, period: float = 1.0,
-                 tick_hooks: Sequence[Callable[[Tick], None]] = ()) -> None:
+                 tick_hooks: Sequence[Callable[[Tick], None]] = (),
+                 call: Optional[Callable[..., Any]] = None) -> None:
         self.clock = clock
         self.bus = bus
         self.sinks = list(sinks)
         self.tick_hooks = list(tick_hooks)      # 읽기를 보낸 직후 tick 으로 부른다(하트비트·CURR 쓰기 예약 등)
         self.extra_fn = extra_fn
+        # call(where, fn, *a) → 결과: 예외를 잡아 사건으로 내고 None 을 돌려주는 곳(실행 프로그램 = system._call).
+        # 있으면 묶기 시작·tick 훅·추가 열·행 닫기·받는 곳을 모두 이것으로 — 하나의 오류가 1초 tick 을 멈추지 않게
+        self.call = call
         self.scheduler = TickScheduler(clock, period)
         self.jitters: "collections.deque[float]" = collections.deque(maxlen=STATS_KEEP)
         self.close_lags: "collections.deque[float]" = collections.deque(maxlen=STATS_KEEP)   # 행을 닫은 시각 − tick 시각(ms)
@@ -239,12 +243,18 @@ class TickLoop:
             t = self.scheduler.next_tick()
             self.jitters.append(t.jitter_ms)
             self.missed += t.skipped
-            self.bus.begin(t)
+            self._do("snapshot_bus.begin", self.bus.begin, t)
             for h in self.tick_hooks:
-                h(t)
-            row = self.bus.close(t, self.extra_fn(t) if self.extra_fn else None)
+                self._do("tick_hook", h, t)
+            extra = self._do("snapshot_bus.extra", self.extra_fn, t) if self.extra_fn else None
+            row = self._do("snapshot_bus.close", self.bus.close, t, extra)
             self.close_lags.append((self.clock.monotonic() - t.t_mono) * 1000.0)
-            for s in self.sinks:
-                s(row)
-            self.rows += 1
             n += 1
+            if row is None:                    # 행 닫기 오류(call 이 사건으로 냄) — 이 tick 은 받는 곳에 보내지 않는다
+                continue
+            for s in self.sinks:
+                self._do("sink", s, row)
+            self.rows += 1
+
+    def _do(self, where: str, fn: Callable[..., Any], *a: Any) -> Any:
+        return fn(*a) if self.call is None else self.call(where, fn, *a)

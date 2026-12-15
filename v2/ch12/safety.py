@@ -44,6 +44,7 @@ import threading
 from typing import Any, Callable, Dict, List, Optional
 
 from v2.common.safety_engine import SafetyEvent
+from v2.common.worker import Status
 from v2.ch12 import process_states as PS
 
 FRESH = ("ok", "late")
@@ -57,6 +58,26 @@ PULSE_CODE_KIND = {v[2]: k for k, v in PULSE_RULE.items()}
 FORCE_DEADLINE_S = 4.0            # 의도적 종료 — 콘솔 창 닫기는 약 5 s 안에 끝나야 한다(챔버K 와 같은 여유)
 DC_UNITS = ((1, "ch2.dc.dc1_enable", "plc.dcv_write_0"), (2, "ch2.dc.dc2_enable", "plc.dcv_write_3"))
 RF_UNITS = (("ch2", "ch2.rf.enable", "plc.dcv_write_2", "ch2.rf.fwd_w"), ("pc", "pc.rf.enable", "plc.dcv_write_1", "pc.rf.fwd_w"))
+
+
+def off_ok(*a) -> bool:
+    """끄기 결과 콜백 인자 → 끄기가 확인됐나. Result(.status — PLC) · (사유 — DC·RF 연속, None = 확인) ·
+    (사유, 확인 — DC Pulse·RF Pulse) · 인자 없음(히터 RUN=0 — 보내지 못하면 히터가 따로 남김)."""
+    if not a:
+        return True
+    r = a[0]
+    st = getattr(r, "status", None)
+    if st is not None:
+        return st == Status.OK
+    if len(a) >= 2 and isinstance(a[1], bool):
+        return r is None and a[1]
+    return r is None
+
+
+def off_tally(done: Dict[str, Optional[bool]]) -> Dict[str, List[str]]:
+    """{이름: None(결과 없음)·True(확인)·False(실패)} → 끝남(확인)·실패·결과 없음 목록."""
+    return {"done": [k for k, v in done.items() if v is True], "failed": [k for k, v in done.items() if v is False],
+            "pending": [k for k, v in done.items() if v is None]}
 
 
 def rf_zero_off(drv, on_done: Callable[[Optional[str]], None]) -> None:
@@ -427,16 +448,16 @@ class Ch12Safety:
             return None
         clk = self.clock
         t0 = clk.monotonic()
-        done: Dict[str, bool] = {}
+        done: Dict[str, Optional[bool]] = {}           # None = 결과 없음 · True = 끄기 확인 · False = 실패(미확인)
         sent: List[str] = []
         was: List[str] = []
 
         def cb(name: str):
-            done[name] = False
+            done[name] = None
             sent.append(name)
 
             def fin(*a) -> None:
-                done[name] = True
+                done[name] = off_ok(*a)
                 clk.notify()
             return fin
         self._emit("fired", "S32", "POWER_OFF_ONLY", f"의도적 종료({reason}) — 파워 출력만 끄기", "warn")
@@ -473,12 +494,16 @@ class Ch12Safety:
                 was.append("tsp")
         t_sent = clk.monotonic() - t0
         if done:
-            clk.wait_until(t0 + float(deadline_s), lambda: all(done.values()))
-        res = {"why": reason, "sent": sent, "done": [k for k, v in done.items() if v], "sent_s": round(t_sent, 3),
+            clk.wait_until(t0 + float(deadline_s), lambda: all(v is not None for v in done.values()))
+        tally = off_tally(done)
+        res = {"why": reason, "sent": sent, **tally, "sent_s": round(t_sent, 3),
                "elapsed_s": round(clk.monotonic() - t0, 3), "process_was_running": was, "bench": self.bench}
         self.forced = res
+        bad = tally["failed"] + tally["pending"]
         self._emit("released", "S32", "POWER_OFF_ONLY",
-                   f"보낸 것 {len(sent)} · 끝난 것 {len(res['done'])} · {res['elapsed_s']:.2f} s", "info")
+                   f"보낸 것 {len(sent)} · 끝난 것 {len(tally['done'])} · {res['elapsed_s']:.2f} s"
+                   + (f" — 끄기 미확인 {bad}(실패 {tally['failed']}, 결과 없음 {tally['pending']}) — 장비 출력 확인 필요"
+                      if bad else ""), "warn" if bad else "info")
         return res
 
     def _hold_pc(self, reason: str) -> bool:

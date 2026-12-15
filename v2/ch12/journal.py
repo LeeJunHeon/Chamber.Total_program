@@ -17,7 +17,8 @@
 - 처리한 명령 id 기억(웹 uplink·로봇 robot_api): 시작할 때 옛 저널 값을 넣어 두고(restore_commands), 그 객체가 조립에 나타나면
   (system.uplink, system.robot_api 또는 엔진 조립 assembly.robot_api — 나중에 붙어도) to_state 로 저장하기 전에 먼저 from_state 로
   되살린다(bind_commands — app 은 웹 연결을 만든 직후에도 부른다).
-- mark_exit(why): 의도적 종료 — 모든 부분에 exit 를 적어 바로(동기) 쓰고, 그 뒤로는 1초 쓰기를 멈춘다(write_final 만).
+- note_exit(why): 의도적 종료 시작 — exit 표시를 메모리에만(다음 1초 쓰기부터 실림). 동기 쓰기·잠금이 없어 파워 끄기를 늦추지 않는다.
+- mark_exit(why): 파워를 끈 뒤 — 모든 부분에 exit 를 적어 바로(동기) 쓰고, 그 뒤로는 1초 쓰기를 멈춘다(write_final 만).
 - 읽기(load): 없는 파일 = missing, JSON 이 아니거나 형식이 다르면 corrupt(파일은 <이름>.corrupt 로 남겨 둔다).
 - 시험용 abandon(): 쓰기 스레드만 멈춘다(마지막 저널은 디스크 그대로 — '프로그램이 죽음' 흉내).
 """
@@ -428,9 +429,16 @@ class Journal:
             self.writes += 1
 
     # ── 의도적 종료 ──
+    def note_exit(self, why: str) -> None:
+        """의도적 종료 시작 — exit 표시를 메모리에만 둔다(1초 쓰기 스레드가 다음 쓰기부터 싣는다 — 끄는 도중 죽어도 다음 시작이
+        이어가지 않게). 디스크 쓰기·잠금을 하지 않는다 — 파워 끄기 앞에서 부르므로 끄기를 늦추지 않게."""
+        if self.exit is None:
+            self.exit = {"intentional": True, "why": str(why), "t_wall": float(self.clock.wall())}
+
     def mark_exit(self, why: str) -> None:
-        """의도적 종료 — 모든 부분에 exit 를 먼저 적어 바로 쓴다. 그 뒤 1초 쓰기 멈춤(write_final 만)."""
-        self.exit = {"intentional": True, "why": str(why), "t_wall": float(self.clock.wall())}
+        """의도적 종료 — 파워를 끈 뒤 모든 부분에 exit 를 적어 바로 쓴다. 그 뒤 1초 쓰기 멈춤(write_final 만).
+        note_exit 를 먼저 불렀으면 그 표시(시각)를 그대로 쓴다."""
+        self.note_exit(why)
         self.frozen = True
         with self._lk:
             self.held.clear()

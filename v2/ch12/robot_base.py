@@ -377,6 +377,8 @@ class RobotBase:
             if f is None:
                 return None
             reasons: List[str] = []
+            if f.get("restart_pending"):
+                reasons.append(f"CH{ch} 재시작 뒤 이어가기 판단 중")
             if f.get("chamber_running"):
                 reasons.append(f"CH{ch} 스퍼터 공정 실행 중")
             if f.get("pc_running"):
@@ -429,7 +431,7 @@ class RobotBase:
             return "error"
         if f is None:
             return "idle"
-        running = bool(f.get("chamber_running") or f.get("pc_running"))
+        running = bool(f.get("chamber_running") or f.get("pc_running") or f.get("restart_pending"))
         st = f.get("runner_state")
         if isinstance(st, str) and st and st.upper() != "IDLE":
             running = True

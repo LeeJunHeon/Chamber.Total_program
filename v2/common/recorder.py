@@ -12,6 +12,8 @@
 - NAS 사본 스레드: nas_period_s 마다 지난 날 파일(.sqlite·.csv)을 복사하고, nas_today_period_s 마다 오늘 DB 를 SQLite backup 으로
   만든 일관된 사본(staging)을 복사한다. 실패하면 다음 회차에 다시. 복사가 멈춰도 쓰기·tick 과 무관.
   NAS 쪽은 지우지 않는다(사본 전체 보관).
+- 쓰기 실패(행·사건·blackbox 쓰기·commit 예외, 큐가 가득 차 버림)는 errors 에 남기고 FailNotice 로 사건을 낸다 — 처음 한 번,
+  계속 실패하면 FAIL_NOTICE_EVERY_S 마다 건수와 함께 한 번, 다시 되면 한 번(조립이 notify 를 붙인다: system.emit … E908).
 """
 from __future__ import annotations
 
@@ -36,6 +38,51 @@ ERRORS_KEEP = 200        # 오류 목록은 최근 이만큼만(무한히 늘지
 EXPORT_CHUNK_ROWS = 500  # CSV 내보내기 한 조각의 행 수 — 한 조각이 GIL 을 쥐는 시간을 수십 ms 안으로(1초 tick 에 지연을 주지 않게, D319)
 EXPORT_PAUSE_S = 0.05    # 조각 사이 쉬는 시간 — tick·기록 스레드에 CPU 를 양보
 EXPORT_BUSY_POLL_S = 1.0  # 공정·운전 중이라 미룰 때 끝났는지 보는 간격
+FAIL_NOTICE_EVERY_S = 60.0  # 쓰기 실패가 이어질 때 사건을 다시 내는 간격 — 1초 행마다 사건이 쏟아지지 않게
+
+
+class FailNotice:
+    """쓰기 실패를 사건으로 — 처음 실패 한 번, 계속 실패하면 every_s 마다 건수와 함께 한 번, 다시 되면 한 번(쓰기 스레드·tick 어디서나).
+    notify(kind, text, level) 는 조립이 붙인다(kind = write_failed · write_recovered). 붙이지 않았으면 세기만 한다."""
+
+    def __init__(self, name: str, every_s: float = FAIL_NOTICE_EVERY_S) -> None:
+        self.name, self.every_s = name, float(every_s)
+        self.notify: Optional[Callable[[str, str, str], None]] = None
+        self.failing = False
+        self.n = 0                                       # 이번 실패 구간의 건수
+        self.total = 0
+        self._t = 0.0
+        self._lk = threading.Lock()
+
+    def fail(self, text: str) -> None:
+        now = time.monotonic()
+        with self._lk:
+            self.n += 1
+            self.total += 1
+            first = not self.failing
+            if not first and now - self._t < self.every_s:
+                return
+            self.failing, self._t, n = True, now, self.n
+        self._send("write_failed", f"{self.name} 쓰기 실패: {text}" if first
+                   else f"{self.name} 쓰기 실패 계속 — {n}건(마지막: {text})", "warn")
+
+    def ok(self) -> None:
+        if not self.failing:
+            return
+        with self._lk:
+            if not self.failing:
+                return
+            self.failing, n, self.n = False, self.n, 0
+        self._send("write_recovered", f"{self.name} 쓰기 다시 됨(실패 {n}건 뒤)", "info")
+
+    def _send(self, kind: str, text: str, level: str) -> None:
+        f = self.notify
+        if f is None:
+            return
+        try:
+            f(kind, text, level)
+        except Exception:                                 # 알림이 실패해도 쓰기 스레드는 계속
+            pass
 
 
 class ExportStopped(Exception):
@@ -103,6 +150,7 @@ class Recorder:
         self.nas_copied = 0
         self.nas_failures = 0
         self.errors: "collections.deque[str]" = collections.deque(maxlen=ERRORS_KEEP)
+        self.notice = FailNotice("1초 기록")
         self._db: Optional[sqlite3.Connection] = None
         self._day: Optional[str] = None
         self._stop = threading.Event()
@@ -117,6 +165,7 @@ class Recorder:
             self._q.put_nowait(("row", row))
         except queue.Full:
             self.dropped += 1
+            self.notice.fail("쓰기 대기열이 가득 차 1초 행을 버림(디스크가 멈춤)")
 
     def put_blackbox(self, name: str, rows: List[Dict[str, Any]]) -> None:
         """사고 때 원시 값 링버퍼를 blackbox/<name>_<YYYYmmdd_HHMMSS>.csv 로(쓰기 스레드에서)."""
@@ -248,8 +297,11 @@ class Recorder:
                                              or self._q.empty()):
                     self._db.commit()
                     last_commit = time.monotonic()
+                if kind is not None:
+                    self.notice.ok()
             except Exception as e:
                 self.errors.append(repr(e))
+                self.notice.fail(f"{kind or 'commit'}: {e!r}")
             finally:
                 if kind is not None:
                     self._q.task_done()

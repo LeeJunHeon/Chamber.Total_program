@@ -699,7 +699,7 @@ class RfPower:
                 self._status(f"Kick+Ramp shutdown: {self.p('ramp_step'):.1f}W/s 하강 → {self.p('cut_w'):.1f}W 도달 시 즉시 OFF")
                 self.ramping_down = True
                 self.rampdown_w = self.last_sent if self.last_sent is not None else float(self.target_power)
-                self._kick_step()
+                self._kick_step(self._gen)
                 return
             self.ramping_down = True
             self._finish_power_off(lambda ok: self._end(ok, idle=True))
@@ -712,30 +712,38 @@ class RfPower:
             self.rampdown_w, why = self._rampdown_start_from_actual(float(self.rampdown_w))
             if why:
                 self._status(why)
-        self._ramp_step()
+        self._ramp_step(self._gen)
 
     cleanup = stop
 
-    def _ramp_step(self) -> None:
-        if not self.ramping_down:
+    def _chain_live(self, g: int) -> bool:
+        """램프다운 사슬(g = stop 때 세대)이 아직 유효한가 — 그 뒤 즉시 끄기(S32 rf_zero_off)·파워만 끄기·새 시작이 세대를
+        올리면 남은 타이머가 다음 하강 값을 다시 쓰지 않고 끝 단계(0 W·SET OFF)의 결과도 버린다(그쪽이 끝을 낸다)."""
+        return self.ramping_down and g == self._gen
+
+    def _ramp_step(self, g: int) -> None:
+        if not self._chain_live(g):
             return
         if self.rampdown_w <= 0.0:
             self._status(f"Ramp-Down final: target=0.0W → write={self.xform_write(0.0):.3f}W")
-            self._finish_power_off(lambda ok: self._end(ok, msg="RF 파워 ramp-down 완료"))
+            self._finish_power_off(lambda ok: self._end(ok, msg="RF 파워 ramp-down 완료") if g == self._gen else None)
             return
         self.rampdown_w = max(0.0, self.rampdown_w - self.p("ramp_step"))
         self.last_sent = self.rampdown_w
         self._status(f"Ramp-Down step: target={self.rampdown_w:.1f}W → write={self.xform_write(self.rampdown_w):.3f}W")
-        self._send_unverified(self.rampdown_w, lambda res: self._after(self.p("rampdown_ms") / 1000.0, self._ramp_step))
+        self._send_unverified(self.rampdown_w,
+                              lambda res: self._after(self.p("rampdown_ms") / 1000.0, lambda: self._ramp_step(g)))
 
-    def _kick_step(self) -> None:
-        if not self.ramping_down:
+    def _kick_step(self, g: int) -> None:
+        if not self._chain_live(g):
             return
         cut = self.p("cut_w")
         if self.rampdown_w <= cut:
             self._status(f"Ramp-Down: {self.rampdown_w:.1f}W ≤ {cut:.1f}W → 즉시 OFF")
 
             def fin(ok: bool) -> None:
+                if g != self._gen:
+                    return
                 if ok:
                     self._emit("display", forward=0.0, reflected=0.0)
                 self._end(ok, msg="RF 파워 ramp-down 완료")
@@ -744,7 +752,7 @@ class RfPower:
         self.rampdown_w = max(cut, self.rampdown_w - self.p("ramp_step"))
         self.last_sent = self.rampdown_w
         self._status(f"Ramp-Down step: {self.rampdown_w:.1f}W")
-        self._send_unverified(self.rampdown_w, lambda res: self._after(1.0, self._kick_step))
+        self._send_unverified(self.rampdown_w, lambda res: self._after(1.0, lambda: self._kick_step(g)))
 
     def _end(self, ok: bool, msg: str = "", idle: bool = False) -> None:
         self.ramping_down = False

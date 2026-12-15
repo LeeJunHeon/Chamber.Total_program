@@ -11,15 +11,19 @@
 - bench 모드(writes_allowed=False): write·safety 요청은 BENCH_READ_ONLY 로 즉시 거부.
 - 억제 구간(suppress): 예정된 무응답(예: 이온 게이지 필라멘트 전환) — 무응답을 실패로 세지 않는다.
 - 이벤트(on_event)와 요청 결과(on_done)는 worker 스레드에서 부른다 — 받는 쪽은 짧게 처리할 것.
+- 받는 쪽 콜백(on_event·on_done)이 예외를 내도 스레드는 계속 돈다 — internal_error 사건(code INTERNAL_ERROR)으로 낸다.
+  스레드가 끝나면(정지·오류) connected=False 와 thread_exit 사건. 오류로 끝나면 남은 요청은 LINK_DOWN 결과로 돌려준다.
 """
 from __future__ import annotations
 
 import itertools
+import logging
+import traceback
 from dataclasses import dataclass, field
 from enum import IntEnum
 from typing import Any, Callable, List, Optional
 
-from v2.common.clock import ClockQueue
+from v2.common.clock import ClockClosed, ClockQueue
 from v2.common.transport import (Cancelled, CancelToken, CommandBlocked, ReadTimeout, Transport, TransportError,
                                  VerifyMismatch)
 
@@ -77,9 +81,14 @@ class Result:
 @dataclass(frozen=True)
 class WorkerEvent:
     device: str
-    kind: str        # connected / connect_failed / disconnected / long_outage / timeout / recovered
+    kind: str        # connected / connect_failed / disconnected / long_outage / timeout / recovered / internal_error / thread_exit
     detail: str
     t: float
+    code: Optional[str] = None       # internal_error·오류로 끝난 thread_exit = "INTERNAL_ERROR"
+    level: Optional[str] = None      # 없으면 받는 쪽이 종류로 정한다
+
+
+_LOG = logging.getLogger(__name__)
 
 
 CONNECT_RETRY_PAUSE_S = 0.3        # 연결 초기화 무응답 뒤 다시 하기 전 쉼
@@ -206,6 +215,8 @@ class Worker:
         self._thread = None
         self._seqs: List[Sequence] = []
         self.initializing = False      # 연결 직후 초기화(on_connect) 중
+        self.callback_errors = 0       # 받는 쪽 콜백 예외 수(internal_error 사건으로 냄)
+        self.crashed = ""              # 스레드가 오류로 끝났으면 그 내용 — 그 뒤 요청은 LINK_DOWN 으로 바로 돌려준다
 
     # ───────── 생명주기 ─────────
     def start(self) -> None:
@@ -265,15 +276,22 @@ class Worker:
             return
         dropped: List[Request] = []
         with self.clock.cond:
-            if req.kind == "safety" and req.purge:
+            crashed = self.crashed
+            if crashed:                               # 스레드가 없다 — 큐에 넣으면 영영 결과가 오지 않는다
+                pass
+            elif req.kind == "safety" and req.purge:
                 dropped = self.queue.drain(keep=lambda r: r.kind == "safety")
                 if self.inflight is not None and self.inflight.kind in _READ_KINDS and self._cancel is not None:
                     self._cancel.set()
                 for s in self._seqs:
                     s.finished = True
                 self._seqs = []
-            self.queue.put(int(_KIND_PRIO[req.kind]), req, req.not_before)
+            if not crashed:
+                self.queue.put(int(_KIND_PRIO[req.kind]), req, req.not_before)
         now = self.clock.monotonic()
+        if crashed:
+            self._finish(Result(req, Status.LINK_DOWN, reason="LINK_DOWN", error=crashed, started=now, finished=now))
+            return
         for r in dropped:
             self._finish(Result(r, Status.CANCELLED, reason="CANCELLED", started=now, finished=now))
 
@@ -315,24 +333,68 @@ class Worker:
             seq.on_done(seq.name, reason, seq.results)
 
     # ───────── 스레드 ─────────
-    def _emit(self, kind: str, detail: str = "") -> None:
-        if self.on_event:
-            self.on_event(WorkerEvent(self.name, kind, detail, self.clock.monotonic()))
+    def _emit(self, kind: str, detail: str = "", code: Optional[str] = None, level: Optional[str] = None) -> None:
+        """사건을 낸다. 받는 쪽이 예외를 내면 internal_error 사건으로 한 번 더 알리고(그것도 실패하면 로그만) 계속 간다."""
+        if not self.on_event:
+            return
+        try:
+            self.on_event(WorkerEvent(self.name, kind, detail, self.clock.monotonic(), code, level))
+        except ClockClosed:
+            raise
+        except Exception as e:
+            self.callback_errors += 1
+            if kind == "internal_error":             # 오류 알림조차 받지 못함 — 되풀이하지 않고 로그로
+                _LOG.error("worker %s: 사건 콜백 오류(%s %s): %r", self.name, kind, detail, e)
+                return
+            self._emit("internal_error", f"사건 콜백 오류({kind}): {e!r}", code="INTERNAL_ERROR", level="error")
 
     def _finish(self, res: Result) -> None:
-        if res.request.on_done:
-            res.request.on_done(res)
+        """요청 결과를 돌려준다. 받는 쪽(on_done)의 예외는 잡아 internal_error 사건으로 — 스레드가 죽지 않게."""
+        cb = res.request.on_done
+        if cb is None:
+            return
+        try:
+            cb(res)
+        except ClockClosed:
+            raise
+        except Exception as e:
+            self.callback_errors += 1
+            self._emit("internal_error", f"{res.request.name or res.request.kind} 결과 콜백 오류: {e!r}",
+                       code="INTERNAL_ERROR", level="error")
 
     def _run(self) -> None:
-        while not self._stop:
-            if not self.connected and self.clock.monotonic() >= self._next_attempt:
-                self._try_connect()
-            until = None if self.connected else self._next_attempt
-            req = self.queue.get(until, stop=lambda: self._stop)
-            if req is not None:
-                self._execute(req)
-        if self.connected:
-            self.transport.close()
+        crash = ""
+        try:
+            while not self._stop:
+                if not self.connected and self.clock.monotonic() >= self._next_attempt:
+                    self._try_connect()
+                until = None if self.connected else self._next_attempt
+                req = self.queue.get(until, stop=lambda: self._stop)
+                if req is not None:
+                    self._execute(req)
+        except ClockClosed:                          # 시험이 가상 시계를 닫음 — 사건 없이 끝
+            self.connected = False
+            raise
+        except Exception as e:                       # 예상 못 한 오류 — 스레드가 끝난다. 알리고 남은 요청을 돌려준다
+            crash = "".join(traceback.format_exception_only(type(e), e)).strip()
+            _LOG.error("worker %s 스레드 오류", self.name, exc_info=True)
+        try:
+            if self.connected:
+                self.transport.close()
+        except Exception as e:
+            crash = crash or f"포트 닫기 오류: {e!r}"
+        self.connected = False
+        if crash:
+            with self.clock.cond:
+                self.crashed = crash
+                left = self.queue.drain(keep=lambda r: False)
+            self._emit("thread_exit", f"작업 스레드가 오류로 끝남 — 장비와 통신하지 않음: {crash}",
+                       code="INTERNAL_ERROR", level="error")
+            now = self.clock.monotonic()
+            for r in left:
+                self._finish(Result(r, Status.LINK_DOWN, reason="LINK_DOWN", error=crash, started=now, finished=now))
+        else:
+            self._emit("thread_exit", "작업 스레드 끝남(정지)")
 
     def _try_connect(self) -> None:
         try:

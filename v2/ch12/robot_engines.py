@@ -13,6 +13,7 @@ v1 host/handlers.py 가 runtime_state·ChamberRuntime·PlasmaCleaningRuntime 속
     runner_state    : Runner 상태 'IDLE'|'PREFLIGHT'|'RUNNING'|'CLEANUP'|'STOPPING'|'COOLDOWN'|'DELAY'|… (없으면 None)
     stage_alive     : Runner stage 작업이 살아 있음, stage_kind: 'ADVANCE_QUEUE'|'PROCESS'|'PREFLIGHT'|'CLEANUP'|None
     has_error       : runtime_state.has_error('chamber', ch)(마지막 공정 실패 이력)
+    restart_pending : 재시작 뒤 이어가기 판단 중(엔진 _restart_pending) — Chamber_n running·busy E205(v1 에 없는 상태 — 검토 결함 f)
 - eta(ch) -> int|None            GET_SPUTTER_STATUS eta.CHn.remaining_s(확정 전·큐 마지막 행 전은 None — v1 _build_eta). 예외 → None
 - min_total_s(ch) -> int|None    START_SPUTTER 성공 응답의 하한 보증 초(v1 _eta_min_total_s). 예외 → None
 - start_sputter(ch, recipe, request_meta, on_preflight) -> None
@@ -23,7 +24,8 @@ v1 host/handlers.py 가 runtime_state·ChamberRuntime·PlasmaCleaningRuntime 속
     — 엔진이 요청을 수락하면 Robot CSV mark_owned(key)·update·mark_started·finalize 를 부른다(v1 런타임 몫).
 - pc_state() -> dict  예외: Loadlock 'error', START_PLASMA_CLEANING 대상은 'PC(CH1)'
     ready: 플라즈마 클리닝 런타임 있음(없으면 E204), running: {1: bool, 2: bool}(runtime_state.is_running('pc', ch)),
-    ch1_ig_wait: CH1 공정이 IG 대기(IG_CMD) 중, cleaning: PC 런타임 is_running(없으면 None), selected_ch: PC 채널 선택
+    ch1_ig_wait: CH1 스퍼터 러너가 실행 중이고 스텝이 None·IG_CMD(v1 _ch1_is_waiting_ig), cleaning: PC 런타임 is_running·재시작 판단 중
+    (없으면 None), selected_ch: PC 채널 선택
 - start_pc(ch, recipe, request_meta, on_preflight) -> None   start_sputter 와 같은 모양(PC_HOST_START_WAIT_TIMEOUT_S, E206 은 robot_ops)
 - last_pc_result() -> dict  {'finished': {1: t|None, 2: t|None}, 'error': {1: bool, 2: bool}} — 채널별 마지막 PC 종료 시각
     (monotonic)·실패 이력. Loadlock 'error' 판정(loadlock_error_channel). 예외 → 'error'

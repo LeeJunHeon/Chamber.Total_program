@@ -419,4 +419,63 @@ ITEMS = [
          test="v2/tests/test_v1_base.py::test_v1_main_settings_convert_without_errors; "
               "v2/tests/test_convert_v1_config.py::test_real_v1_settings_every_key_handled; v2/tests/test_errors.py::test_registry_same_as_spec_facts",
          status="done", note=""),
+    dict(id="SYNC-588", area="sync",
+         desc="공정 끝 정리(cleanup_devices)가 DC1·DC2·RF 연속 끄기를 보내고 15 s 까지 결과를 기다림 — 미확인·한도 넘음이면 '⚠ 정리 중 … 출력 OFF 미확인'",
+         v1="runtime/chamber_runtime.py:5484-5530", v2="v2/ch12/process_actions.py",
+         test="v2/tests/test_safety_fixes.py::test_cleanup_turns_off_rf_left_on; v2/tests/test_safety_fixes.py::test_cleanup_timeout_15s_warns_and_leaves_rampdown_running; "
+              "v2/tests/test_safety_fixes.py::test_cleanup_warns_when_rf_off_unconfirmed; v2/tests/test_safety_fixes.py::test_cleanup_skips_power_already_off",
+         status="done", note="한도에서 RF ramp-down 을 취소하지 않음(D442)"),
+    dict(id="SYNC-589", area="sync", desc="DC1·DC2·RF 연속 SET ON 실패 → 그 스텝 실패(E701·E707)",
+         v1="runtime/chamber_runtime.py", v2="v2/ch12/process_actions.py",
+         test="v2/tests/test_safety_fixes.py::test_rf_set_on_failure_fails_step; v2/tests/test_safety_fixes.py::test_dc_set_on_failure_fails_step", status="done", note="v1 은 끝없이 대기(D443)"),
+    dict(id="SYNC-590", area="sync",
+         desc="worker on_done·on_event 예외 → INTERNAL_ERROR 사건, 스레드 끝 → connected=False·thread_exit, 1초 tick(begin·훅·extra·싱크·"
+              "plc.on_tick) 예외 → INTERNAL_ERROR, 시작 때 setup_app_logging",
+         v1="util/system_log.py", v2="v2/common/worker.py; v2/common/snapshot_bus.py; v2/ch12/system.py; v2/ch12/app.py",
+         test="v2/tests/test_safety_fixes.py::test_worker_on_done_exception_is_internal_error_and_thread_lives; v2/tests/test_safety_fixes.py::test_worker_on_event_exception_is_internal_error; "
+              "v2/tests/test_safety_fixes.py::test_worker_thread_crash_sets_disconnected_and_returns_pending; v2/tests/test_safety_fixes.py::test_worker_normal_stop_emits_thread_exit; "
+              "v2/tests/test_safety_fixes.py::test_tickloop_call_wraps_begin_extra_and_sinks; v2/tests/test_safety_fixes.py::test_system_tick_plc_on_tick_exception_is_internal_error; "
+              "v2/tests/test_safety_fixes.py::test_app_main_turns_on_system_logging; v2/tests/test_safety_fixes.py::test_app_start_calls_setup_app_logging",
+         status="done", note="D444"),
+    dict(id="SYNC-591", area="sync",
+         desc="uplink _cmd_lock 은 id 확인·기록에만(명령 실행·to_state 중 잡지 않음), STOP·ALL STOP 은 앞 명령을 기다리지 않음, 의도적 종료 "
+              "mark_exit 는 파워를 끈 뒤",
+         v1="host/server.py", v2="v2/ch12/uplink.py; v2/ch12/journal.py; v2/ch12/resume.py",
+         test="v2/tests/test_uplink.py::test_command_lock_not_held_while_command_runs; "
+              "v2/tests/test_uplink.py::test_dispatch_runs_stops_now_and_others_in_order; "
+              "v2/tests/test_shutdown.py::test_exit_mark_written_after_power_off",
+         status="done", note="D445"),
+    dict(id="SYNC-592", area="sync",
+         desc="로드락 CH1 IG 대기(ch1_ig_wait) = CH1 스퍼터 러너가 돌고 지금 스텝이 None 이거나 IG_CMD(v1 _ch1_is_waiting_ig)",
+         v1="host/handlers.py:586-646", v2="v2/ch12/assembly.py",
+         test="v2/tests/test_safety_fixes.py::test_ch1_ig_wait_follows_ch1_sputter_runner_not_pc", status="done", note=""),
+    dict(id="SYNC-593", area="sync",
+         desc="재시작 뒤 이어가기 판단 중(_restart_pending) — 로봇에게 그 챔버 running, busy 검사·START 는 E205",
+         v1="host/handlers.py", v2="v2/ch12/robot_base.py; v2/ch12/assembly.py; v2/ch12/pc_host.py",
+         test="v2/tests/test_safety_fixes.py::test_restart_pending_is_running_and_busy_for_robot; v2/tests/test_safety_fixes.py::test_engine_adapter_reports_restart_pending",
+         status="done", note="v1 에 없는 상태(D446 ①)"),
+    dict(id="SYNC-594", area="sync",
+         desc="재시작 정리 _fallback — 그 부분의 D/A·펄스(CH2 히터)만 끄고 가스 닫기, 이어간 부분은 그대로, 판단은 resume_from 성공 뒤 확정",
+         v1="runtime/chamber_runtime.py", v2="v2/ch12/resume.py",
+         test="v2/tests/test_resume.py::test_fallback_turns_off_only_its_part_and_closes_its_gas; "
+              "v2/tests/test_resume.py::test_resume_from_exception_falls_back_and_is_not_marked_decided; "
+              "v2/tests/test_resume.py::test_part_power_selects_only_that_part",
+         status="done", note="v1 에 재시작 이어가기 없음(D446 ②③)"),
+    dict(id="SYNC-595", area="sync",
+         desc="PROCESS_ADJUST 메인 남은 시간 — 둘로 나뉜 메인은 값 = 전체 남은 시간, 변경 시점 앞이면 뒤 구간 = 값 − 앞 구간 남은 시간"
+              "(모자라면 거부), ETA 같이",
+         v1="controller/process_controller.py:1710-1780", v2="v2/ch12/process_adjust.py",
+         test="v2/tests/test_process_free_control.py::test_adjust_main_remaining_split_before_change_sets_second_part; "
+              "v2/tests/test_process_free_control.py::test_adjust_main_remaining_split_future_and_second_part",
+         status="done", note="v1 에 공정 중 값 바꾸기 없음(D447)"),
+    dict(id="SYNC-596", area="sync",
+         desc="S32 rf_zero_off 와 ramp-down 사슬 경합(세대로 묶음)·파워만 끄기가 실패한 끄기를 '끝남'으로 세지 않음·1초 기록·v1 출력 쓰기 "
+              "실패 → E908 사건",
+         v1="device/rf_power.py; util/log_hub.py", v2="v2/ch12/drivers/rf.py; v2/ch12/safety.py; v2/ch12/resume.py; v2/common/recorder.py; "
+                                                    "v2/ch12/outputs/base.py",
+         test="v2/tests/test_safety_fixes.py::test_s32_rf_zero_off_stops_running_rampdown_chain; v2/tests/test_safety_fixes.py::test_s32_power_off_only_counts_failed_off_as_unconfirmed; "
+              "v2/tests/test_safety_fixes.py::test_resume_power_off_only_counts_failed_and_missing_results; v2/tests/test_safety_fixes.py::test_off_ok_reads_each_callback_shape; "
+              "v2/tests/test_safety_fixes.py::test_fail_notice_first_repeat_and_recovered; v2/tests/test_safety_fixes.py::test_recorder_row_write_failure_emits_event; "
+              "v2/tests/test_safety_fixes.py::test_system_wires_record_and_output_write_failures_to_events",
+         status="done", note="D448"),
 ]

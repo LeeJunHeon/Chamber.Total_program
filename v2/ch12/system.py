@@ -15,7 +15,8 @@
 - 설정에서 꺼진 장비(SUPPORTS_* 등)는 worker 를 띄우지 않는다(포트를 열지 않음) — 1초 행에서 off.
 
 1초 행(TickLoop, 정각 1초)
-- tick 훅: PLC 하트비트(on_tick) → 엔진 on_tick_start(t) → 시나리오 훅.
+- tick 훅: PLC 하트비트(on_tick) → 엔진 on_tick_start(t) → 시나리오 훅. 묶기 시작·추가 열·행 닫기·받는 곳·훅은 모두 _call 로 —
+  하나가 예외를 내도 tick 은 계속 돌고 INTERNAL_ERROR 사건이 남는다.
 - 행 열(extra): 프로그램 상태(prog.*) + 엔진 snapshot_fields()(공정 맥락·목표값 — snapshot_fields.EXTRA_FIELDS 에 있는 열만).
 - 행이 닫히면(sink 순서): 기록(Recorder — 일별 SQLite WAL + CSV, NAS 사본은 모드 정책이 켜고 NAS_COPY_DIR 이 있을 때만)
   → 안전(4단계 — safety.on_row 자리) → 엔진들 on_row(RowView) → v1 기록 출력(outputs.row_feed) → 행 구독자(허브 — 7단계 자리).
@@ -370,9 +371,14 @@ class Ch12System:
                                on_selfwatch=lambda kind, ch, text: self.emit("selfwatch", "selfwatch", text,
                                                                              level="warn", code="SELFWATCH"),
                                on_turbo=self._turbo_event)
+        # 1초 기록·v1 출력 쓰기 실패 → 사건(E908 디스크 쓰기 실패 — 처음·계속 60 s 마다·다시 됨, 쓰기 스레드에서)
+        self.recorder.notice.notify = lambda kind, text, level: self.emit(
+            "recorder", kind, text, level=level, code="E908" if kind == "write_failed" else None)
+        self.outputs.writer.notice.notify = lambda kind, text, level: self.emit(
+            "outputs", kind, text, level=level, code="E908" if kind == "write_failed" else None)
         self._scenario_hook = scenario_hook
         self.loop = TickLoop(clock, self.bus, [self.recorder.put_row, self._safety_row, self._on_row],
-                             tick_hooks=[self._tick], extra_fn=self._extra)
+                             tick_hooks=[self._tick], extra_fn=self._extra, call=self._call)
         for name in ("jitters", "close_lags"):
             setattr(self.loop, name, collections.deque(maxlen=rt.tick_stats))
         self.started = False
@@ -412,7 +418,7 @@ class Ch12System:
 
     # ───────── 1초 tick ─────────
     def _tick(self, t) -> None:
-        self.plc.on_tick(t)
+        self._call("plc", self.plc.on_tick, t)
         for n, e in list(self.engines.items()):
             f = getattr(e, "on_tick_start", None)
             if f is not None:

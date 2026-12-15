@@ -185,9 +185,12 @@ class EngineAdapter:
         kind = {"PREFLIGHT": "PREFLIGHT", "RUNNING": "PROCESS", "STOPPING": "PROCESS", "COOLDOWN": "ADVANCE_QUEUE",
                 "CLEANUP": "CLEANUP"}.get(st or "")
         alive = bool(e is not None and (e._cmd is not None or e.runner.is_running))
+        # 재시작 뒤 이어가기 판단 중(resume — 엔진 _restart_pending): 로봇에게 running·busy(E205)로(검토 결함 f — 판단 도중 게이트·
+        # 척·START 를 받지 않게. 예전에는 idle 로 보여 판단 중에 로봇이 그 챔버를 움직일 수 있었다)
+        pending = bool(e is not None and getattr(e, "_restart_pending", False))
         return {"ready": e is not None, "chamber_running": rs.is_running("chamber", ch), "pc_running": rs.is_running("pc", ch),
                 "tsp_running": rs.is_running("tsp", 0), "runner_state": st, "stage_alive": alive,
-                "stage_kind": kind if alive else None, "has_error": rs.has_error("chamber", ch)}
+                "stage_kind": kind if alive else None, "has_error": rs.has_error("chamber", ch), "restart_pending": pending}
 
     def eta(self, ch: int) -> Optional[int]:
         e = self._eng(ch)
@@ -200,14 +203,29 @@ class EngineAdapter:
     def pc_state(self) -> Dict[str, Any]:
         pc = self.a.pc
         if pc is None:
-            return {"ready": False, "running": {1: False, 2: False}, "ch1_ig_wait": False, "cleaning": None, "selected_ch": 1}
+            return {"ready": False, "running": {1: False, 2: False}, "ch1_ig_wait": self.ch1_ig_wait(), "cleaning": None,
+                    "selected_ch": 1}
         d = dict(pc.pc_state_for_robot())
-        e1 = self._eng(1)
-        step = None
-        if e1 is not None and e1.runner.is_running and 0 <= e1.runner.idx < len(e1.runner.steps):
-            step = e1.runner.steps[e1.runner.idx].action
-        d["ch1_ig_wait"] = bool(d["running"].get(1) and step in (None, "IG_CMD"))
+        d["ch1_ig_wait"] = self.ch1_ig_wait()
         return d
+
+    def ch1_ig_wait(self) -> bool:
+        """v1 host/handlers.py:586-617 _ch1_is_waiting_ig — CH1 스퍼터 공정 러너(process_controller)가 실행 중이고 지금 스텝이
+        None(시작 직후 스텝이 아직 없는 짧은 구간)이거나 IG_CMD 이면 True. 예전 v2 는 PC 의 CH1 실행 여부(running[1])를 봐서
+        PC 가 돌지 않으면 늘 False 였다(검토 결함 e)."""
+        e1 = self._eng(1)
+        r = getattr(e1, "runner", None)
+        if r is None or not bool(getattr(r, "is_running", False)):
+            return False
+        try:
+            steps, idx = r.steps, int(r.idx)
+            act = steps[idx].action if 0 <= idx < len(steps) else None
+        except Exception:
+            return False                                    # v1 도 예외면 False
+        if act is None:
+            return True
+        s = str(getattr(act, "value", act)).strip().upper()
+        return s.split(".")[-1].strip() == "IG_CMD"
 
     def last_pc_result(self) -> Dict[str, Any]:
         pc = self.a.pc

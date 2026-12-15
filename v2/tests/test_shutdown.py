@@ -1,4 +1,4 @@
-"""의도적 종료(resume.intentional_exit·app install_console_handlers·winshell) — 저널 표시 먼저, 파워 출력만 끔, 다시 켜면 이어가지 않음.
+"""의도적 종료(resume.intentional_exit·app install_console_handlers·winshell) — 저널 표시(메모리) 먼저, 파워 출력만 끔, 저널 쓰기는 끈 뒤, 다시 켜면 이어가지 않음.
 
 - 가상 시계 실제 조립: CH2 공정(DC1·RF Pulse·가스·셔터) 메인 중 의도적 종료 → 저널 모든 부분에 exit.intentional, run_end error
   PROGRAM_EXIT 하나, DC1 SET OFF·0 W·RF Pulse OFF, PLC 릴레이(가스 밸브·메인 밸브·셔터)·MFC 유량은 그대로(챔버K 결정 4).
@@ -63,16 +63,26 @@ def test_intentional_exit_powers_off_only_and_no_resume(tmp_path, via):
         RR.finish(rig2)
 
 
-def test_exit_mark_written_before_power_off(tmp_path, monkeypatch):
-    """저널 표시가 파워 끄기보다 먼저 — 끄는 도중 죽어도 다음 시작은 이어가지 않는다."""
+def test_exit_mark_written_after_power_off(tmp_path, monkeypatch):
+    """저널: 표시(메모리 — note_exit) → 파워 끄기 → 표시 쓰기(mark_exit — 동기 쓰기·1초 쓰기 멈춤). 디스크 쓰기는 파워를 끈
+    뒤(검토 결함 d — 느린 디스크가 끄기를 늦추지 않게). 끄는 도중의 1초 쓰기는 이미 표시를 싣는다 — 그때 죽어도 다음 시작은 이어가지 않는다."""
     rig = RR.boot(tmp_path, start=False)
+    j = rig.journal
     order = []
-    real_mark = rig.journal.mark_exit
-    monkeypatch.setattr(rig.journal, "mark_exit", lambda why: (order.append("journal"), real_mark(why)))
-    monkeypatch.setattr(rig.safety, "power_off_only", lambda why, dl=None: order.append("power") or {"sent": []})
+    real_mark = j.mark_exit
+    monkeypatch.setattr(j, "mark_exit", lambda why: (order.append("mark"), real_mark(why)))
+
+    def power(why, dl=None):
+        doc = j.snapshot()["ch2"]                                   # 끄는 도중의 1초 쓰기 문서
+        order.append(("power", doc["exit"] and doc["exit"]["why"], j.frozen))
+        return {"sent": []}
+    monkeypatch.setattr(rig.safety, "power_off_only", power)
     try:
         RS.intentional_exit(rig, rig.journal, "SIGTERM")
-        assert order == ["journal", "power"]
+        assert order == [("power", "SIGTERM", False), "mark"]
+        assert j.frozen and j.exit["why"] == "SIGTERM"
+        d = json.loads((tmp_path / "data" / "journal" / "ch2.json").read_text(encoding="utf-8"))
+        assert d["exit"]["intentional"] is True and d["exit"]["why"] == "SIGTERM"
     finally:
         RR.finish(rig)
 

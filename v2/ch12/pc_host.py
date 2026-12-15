@@ -132,8 +132,9 @@ class HostIO:
 
     def pc_state_for_robot(self) -> Dict[str, Any]:
         rs = self.run_state
+        # 재시작 뒤 이어가기 판단 중(_restart_pending)도 cleaning — 로드락을 running 으로(검토 결함 f, 챔버와 같게)
         return {"ready": True, "running": {1: rs.is_running("pc", 1), 2: rs.is_running("pc", 2)},
-                "cleaning": bool(self.running), "selected_ch": int(self.ch)}
+                "cleaning": bool(self.running or getattr(self, "_restart_pending", False)), "selected_ch": int(self.ch)}
 
     def last_pc_result(self) -> Dict[str, Any]:
         rs = self.run_state

@@ -550,3 +550,59 @@ def test_command_memory_survives_restart_via_state(tmp_path, rigs):
     up2.from_state(big)
     assert len(up2.done_cmds) == U.CMD_KEEP and "j-new" in up2.done_cmds
     web.down()
+
+
+# ───────────── 검토 결함 d — 명령 잠금은 id 확인·기록에만, 정지류는 앞 명령을 기다리지 않음 ─────────────
+def test_command_lock_not_held_while_command_runs(tmp_path, rigs):
+    """긴 명령이 실행되는 동안에도 저널(to_state)·STOP 은 바로 — 같은 id 가 또 오면 실행하지 않는다."""
+    web = FakeWeb(keepalive_s=0.5).up()
+    gate, entered = threading.Event(), threading.Event()
+    try:
+        rig, up = rigs.make(tmp_path, web)
+        orig = rig.command
+
+        def command(kind, args, source=None, cid=None, by=None):
+            if kind == "PROCESS_START":
+                entered.set()
+                gate.wait(10)
+            return orig(kind, args, source=source, cid=cid, by=by)
+        rig.command = command
+        t = threading.Thread(target=up.handle_command, args=(_cmd("slow-1", "PROCESS_START", {"ch": 1}),), daemon=True)
+        t.start()
+        assert entered.wait(5)
+        t0 = time.monotonic()
+        st = up.to_state()                                                  # 실행 중에도 바로(예전: 명령이 끝날 때까지 기다림)
+        stop = up.handle_command(_cmd("stop-1", "PROCESS_STOP", {"ch": 1}))
+        assert up.handle_command(_cmd("slow-1", "PROCESS_START", {"ch": 1}), "post") is None   # 실행 중 같은 id(다른 길)
+        assert time.monotonic() - t0 < 1.0
+        assert stop["status"] == "accepted" and st["cmds"] == []
+        gate.set()
+        t.join(5)
+        assert [c[0] for c in rig.calls] == ["PROCESS_STOP", "PROCESS_START"]               # START 는 한 번만
+        assert list(up.done_cmds) == ["stop-1", "slow-1"] and up.dup_cmds == 1
+        assert up.handle_command(_cmd("slow-1", "PROCESS_START", {"ch": 1}))["status"] == "accepted"   # 끝난 뒤엔 같은 결과
+        assert len(rig.calls) == 2
+    finally:
+        gate.set()
+        web.down()
+
+
+def test_dispatch_runs_stops_now_and_others_in_order(tmp_path, rigs):
+    """SSE·POST 응답 명령: 정지류(URGENT_KINDS = core LOCK_FREE)는 받은 스레드에서 바로, 나머지는 명령 스레드가 받은 순서대로."""
+    from v2.ch12.core import LOCK_FREE
+    assert U.URGENT_KINDS == LOCK_FREE and {"PROCESS_STOP", "ALL_STOP"} <= U.URGENT_KINDS
+    web = FakeWeb(keepalive_s=0.5).up()
+    try:
+        rig, up = rigs.make(tmp_path, web)
+        up.dispatch_command(_cmd("q-1", "RECIPE_LOAD", {"ch": 1}), "sse")
+        up.dispatch_command(_cmd("q-2", "PROCESS_START", {"ch": 1}), "post")
+        up.dispatch_command(_cmd("s-1", "ALL_STOP"), "sse")
+        assert [c[0] for c in rig.calls] == ["ALL_STOP"]                      # 앞 명령(대기열)을 기다리지 않음
+        th = threading.Thread(target=up._cmd_loop, daemon=True)
+        th.start()
+        assert web.wait(lambda: len(rig.calls) == 3, 5)
+        assert [c[0] for c in rig.calls] == ["ALL_STOP", "RECIPE_LOAD", "PROCESS_START"]
+        up._stop.set()
+        th.join(3)
+    finally:
+        web.down()

@@ -237,6 +237,11 @@ def setup_app_logging(cfg: Optional[Mapping[str, Any]] = None, app_name: str = A
     return logger
 
 
+def system_logger() -> Optional[logging.Logger]:
+    """setup_app_logging 으로 만든 시스템 로거(없으면 None) — 실행 프로그램이 자기 신호 처리기에서 신호를 남길 때."""
+    return _STATE.get("logger")
+
+
 def shutdown_app_logging() -> None:
     logger = _STATE.get("logger")
     if logger is None:

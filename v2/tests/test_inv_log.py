@@ -216,7 +216,7 @@ def test_engine_thickness_csv_records_process_name(tmp_path):
     rig.register_engine("proc.ch2", e)
     p = dict(base_pressure=1e-5, working_pressure=5, process_time=0, shutter_delay=0.05, thickness=3.0, dep_rate=0.05,
              use_ar=True, ar_flow=20, use_dc_pulse=True, dc_pulse_power=80, dc_pulse_freq=20, use_ms=True, use_g1=True,
-             tooling=100, density=2.0, z_factor=1.0, process_note="두께 thk")
+             tooling=100, density=2.0, z_factor=1.0, process_note="두께 thk", use_thickness=True)   # v1 main f602691
     R.run(rig, R.idle(e), max_ticks=900, hooks=[R.at(2, lambda: e.start(params=p))], stop=False)
     rig.loop.run(5)                                                  # 공정 뒤 — 기록 안 함
     rig.outputs.writer.flush()

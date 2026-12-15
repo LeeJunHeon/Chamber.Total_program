@@ -178,6 +178,9 @@ class App:
         self.resumer = None
         self._resume_thread: Optional[threading.Thread] = None
         self.require_sim = False                                   # --sim: 설정이 sim 이 아니면 거부
+        # 시스템 로그(ERROR\CH_1_2_program_YYYYMMDD.log·faulthandler·전역 예외 훅 — outputs/app_log). 실행 프로그램(main)만 켠다:
+        # 시험이 App 을 만들 때 전역 훅·신호 처리기를 바꾸지 않게
+        self.app_logging = False
         self._exit_done = False                                    # 의도적 종료 처리를 이미 함(종료 줄 한 번 — D429)
         self._exit_started = False                                 # 의도적 종료 처리 중(S32 사건 줄은 파일에만 — D429)
         self._before_uplink_start: List[Callable[[], None]] = []    # 웹 연결을 만든 뒤·시작하기 전(명령을 받기 전)에 부를 것
@@ -264,6 +267,17 @@ class App:
             self.log.addHandler(h)
             self._log_handlers.append(h)
 
+    def setup_app_logging(self) -> None:
+        """프로그램 시작 때 시스템 로그(v1 util/app_logging.setup_app_logging 대응) — 미처리 예외·스레드 예외·faulthandler 를
+        ERROR 폴더 하루 1개 파일로. 실패해도 시작은 막지 않는다(콘솔에 한 줄)."""
+        if not self.app_logging:
+            return
+        from v2.ch12.outputs import app_log
+        try:
+            app_log.setup_app_logging(self.cfg)
+        except Exception as e:
+            self.say(f"[경고] 시스템 로그(ERROR 폴더)를 시작하지 못함 — 계속 실행: {e!r}")
+
     def warn_once(self, console_text: str, fmt: str, *args: Any) -> None:
         """콘솔에 console_text 한 번 + 파일 WARNING(콘솔 경고 처리기는 건너뜀 — '[WARNING] …' 로 두 번 찍지 않게, D429)."""
         self.say(console_text)
@@ -348,6 +362,7 @@ class App:
         if not self.bind_instance():
             return EXIT_RUNNING
         try:
+            self.setup_app_logging()
             self.setup_logging()
             for line in self._start_lines():
                 self.say(line)
@@ -463,7 +478,7 @@ class App:
         self.server.start()
 
     def install_console_handlers(self) -> None:
-        """의도적 종료(5단계 — resume.intentional_exit: 저널 표시 먼저 → 공정 중단 PROGRAM_EXIT → 파워만 끔 → 저널 마지막).
+        """의도적 종료(5단계 — resume.intentional_exit: 저널 표시(메모리) → 공정 중단 PROGRAM_EXIT → 파워만 끔 → 저널 표시 쓰기).
         - 정상 종료 경로(Ctrl+C 를 받아들였을 때·SIGTERM — 리눅스·윈도우 같음): shutdown 앞에 끼운다(종료 코드 0).
         - 윈도우 콘솔 창 닫기·로그오프·윈도우 종료(winshell — SetConsoleCtrlHandler·숨은 창 WM_ENDSESSION): 처리기 스레드에서
           같은 처리 → 기록 flush → os._exit(0)(감시 프로그램이 다시 켜지 않음 — 창 닫기는 약 5초 안에 끝나야 한다)."""
@@ -539,10 +554,23 @@ class App:
         return EXIT_OK
 
     def install_handlers(self) -> None:
+        # 시스템 로그가 켜졌으면 받은 신호를 거기에도 남긴다(app_log 의 신호 처리기를 이 처리기가 바꾸므로 — v1 신호 기록 유지)
+        from v2.ch12.outputs.app_log import system_logger
+        syslog = system_logger() if self.app_logging else None
+
+        def note(name: str, num) -> None:
+            if syslog is not None:
+                try:
+                    syslog.critical("PROCESS SIGNAL RECEIVED: %s (%s)", name, num)
+                except Exception:
+                    pass
+
         def on_int(num, frame):
+            note("SIGINT", num)
             self._signals.append("SIGINT")
 
         def on_term(num, frame):
+            note("SIGTERM", num)
             self._signals.append("SIGTERM")
         signal.signal(signal.SIGINT, on_int)
         if hasattr(signal, "SIGBREAK"):
@@ -642,6 +670,7 @@ def main(argv=None) -> int:
         cd = sim_guard._join(sim_guard.sim_base(), "sim_config")
     app = App(cd, print_fn=lambda s: print(s, flush=True))
     app.require_sim = bool(a.sim)
+    app.app_logging = True
     code = app.run()
     if code == EXIT_OK:
         print(CLOSE_LINE, flush=True)

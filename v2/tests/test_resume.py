@@ -36,7 +36,7 @@ P_CH2 = dict(base_pressure=7e-6, working_pressure=5, process_time=0.5, shutter_d
              use_power_select=True, use_ms=True, use_g1=True, use_heater=True, heater_temp=27, heater_soak=0.2)
 P_THK = dict(base_pressure=1e-5, working_pressure=5, process_time=0, shutter_delay=0.05, thickness=3.0, dep_rate=0.05,
              use_ar=True, ar_flow=20, use_dc_pulse=True, dc_pulse_power=80, dc_pulse_freq=20, use_ms=True, use_g1=True,
-             tooling=100, density=2.0, z_factor=1.0)
+             tooling=100, density=2.0, z_factor=1.0, use_thickness=True)   # v1 main f602691 — Thickness 모드는 명시
 P_TEST = dict(test_mode=True, test_duration_sec=30)
 B_CH1 = [{"type": "gas_intro", "params": {"ar": True, "ar_flow": 20}},
          {"type": "pressure_ctrl", "params": {"target": 3, "timeout_sec": 60}},
@@ -363,6 +363,87 @@ def test_residual_dc_power_without_process_is_turned_off(tmp_path):
     finally:
         RS.power_off_only = real
         RR.finish(rig2)
+
+
+# ───────────── 정지 순서를 되살리지 못함(_fallback) — 그 부분만 ─────────────
+def test_fallback_turns_off_only_its_part_and_closes_its_gas(tmp_path):
+    """CH1·CH2 동시 공정 중 죽고 다시 켜짐 — CH1 은 이어가고 CH2 는 정지 순서를 되살리지 못함(_fallback): CH2 의 D/A·펄스·히터만
+    끄고 CH2 가스 밸브(Ar·Main 가스)를 닫는다. 이어간 CH1 의 RF Pulse 출력·가스 밸브는 그대로이고 CH1 은 끝까지 간다."""
+    rig = RR.boot(tmp_path)
+    RR.drive(rig, lambda: rig.resumer.done, 30)
+    e1, e2 = rig.eng["ch1"], rig.eng["ch2"]                       # 두 메인이 겹치게 — CH1 메인 3분, CH2 는 히터 대기 없이
+    assert e1.start(params=dict(P_CH1, process_time=3.0, process_note="ch1"), owner="local", source="local") is None
+    assert e2.start(params=dict(P_CH2, use_heater=False, process_note="ch2"), owner="local", source="local") is None
+    kill_at_block(rig, e2, "main", 2.0)
+    assert journal_of(tmp_path, "ch1")["state"]["block_type"] == "main"
+
+    def broken_stop(rig2):
+        rig2.eng["ch2"].stop_from_journal = lambda *a, **k: "시험 — 정지 순서를 되살리지 못함"
+    rig2, c1, dec1 = revive(tmp_path, rig, 2.0, ch="ch1", to_end=False, cfg={"RESUME_ENABLED_CH2": False},
+                            before_start=broken_stop)
+    try:
+        dec2 = rig2.resumer.decisions["ch2"]
+        assert dec1["result"] == "resumed" and dec2["result"] == "fallback" and not dec2["resume"]
+        off = dec2["power_off"]
+        assert {"CH2 DC1 0 W", "CH2 DC1 SET OFF", "CH2 RF Pulse OFF", "CH2 AR 가스 닫기", "CH2 MAIN 가스 닫기"} <= set(off["done"])
+        assert not any(k.startswith(("CH1", "PC RF")) for k in off["sent"]), off["sent"]
+        assert off["failed"] == [] and off["pending"] == []
+        RR.drive(rig2, lambda: False, 3)
+        v = rig2.journal.last_view
+        assert not v.last("plc.dcv_set_0") and not v.last("plc.main_2_gas_sw") and not v.last("plc.ar_2_gas_sw")
+        assert not rig2.sims["ch2.rfpulse"].out
+        assert c1.busy and rig2.sims["ch1.rfpulse"].out and v.last("plc.main_1_gas_sw") and v.last("plc.ar_1_gas_sw")
+        ends2 = [m for m in rig2.hub.recent if m["type"] == "run_end" and m["data"].get("reasonCode") == "PROGRAM_RESTART"]
+        assert len(ends2) == 1
+        RR.drive(rig2, lambda: not c1.busy, 300)
+        assert RR.ends(c1) == [("done", None)]
+    finally:
+        RR.finish(rig2)
+
+
+def test_resume_from_exception_falls_back_and_is_not_marked_decided(tmp_path):
+    """resume_from 이 예외 — 판단은 결과 뒤에 확정하므로 run 의 오류 처리가 그 챔버를 _fallback 한다(전에는 판단을 먼저 적어
+    대체도 안 하고 넘겨받은 RF Pulse 출력·가스가 켜진 채 남았다)."""
+    rig, e = start_run(tmp_path, "ch1")
+    kill_at_block(rig, e, "main", 5.0)
+
+    def boom(rig2):
+        def raise_(*a, **k):
+            raise RuntimeError("시험 — 이어가기 중 예외")
+        rig2.eng["ch1"].resume_from = raise_
+    rig2, e2, dec = revive(tmp_path, rig, 2.0, before_start=boom)
+    try:
+        assert "시험 — 이어가기 중 예외" in (rig2.resumer.error or "")
+        assert dec["result"] == "fallback" and not dec["resume"] and dec["checks"]          # 판단 중이던 확인 목록을 그대로 둠
+        assert {"CH1 RF Pulse OFF", "CH1 AR 가스 닫기", "CH1 MAIN 가스 닫기"} <= set(dec["power_off"]["done"]), dec["power_off"]
+        RR.drive(rig2, lambda: False, 3)
+        v = rig2.journal.last_view
+        assert not rig2.sims["ch1.rfpulse"].out and not v.last("plc.main_1_gas_sw") and not v.last("plc.ar_1_gas_sw")
+        ends = [m for m in rig2.hub.recent if m["type"] == "run_end"]
+        assert ends and ends[-1]["data"]["reasonCode"] == "PROGRAM_RESTART"
+        assert journal_of(tmp_path, "ch1").get("resume_pending") is not True                # 판단 끝 — 저널 풀림
+    finally:
+        RR.finish(rig2)
+
+
+def test_part_power_selects_only_that_part():
+    """_fallback 고르기 — PC 는 D/A 1·PC RF 드라이버, 가스는 CH1 MFC 고른 채널(CH1 을 이어갔으면 건드리지 않음)."""
+    from types import SimpleNamespace
+    from v2.ch12 import resume as RS
+    dc1, dc2, rf2, rfpc, m1 = object(), object(), object(), object(), object()
+    sysm = SimpleNamespace(dc={1: dc1, 2: dc2}, rf={"ch2": rf2, "pc": rfpc}, mfc={"ch1": m1}, cfg={})
+    c2 = RS.part_power(sysm, "ch2")
+    assert c2["plc_idx"] == [0, 2, 3] and c2["drivers"] == [dc1, dc2, rf2] and c2["pulses"] == ("ch2",)
+    assert c2["gas"] == (2,) and c2["heater"] and not c2["flows"]
+    c1 = RS.part_power(sysm, "ch1")
+    assert c1["plc_idx"] == [] and c1["drivers"] == [] and c1["pulses"] == ("ch1",) and c1["gas"] == (1,) and not c1["heater"]
+    pc = RS.part_power(sysm, "pc", gas_idx=3)
+    assert pc["plc_idx"] == [1] and pc["drivers"] == [rfpc] and pc["flows"] == [(m1, 3)] and pc["pulses"] == ()
+    assert RS.part_power(sysm, "pc", resumed=["ch1"], gas_idx=3)["flows"] == []
+    t = RS.part_power(sysm, "tsp")
+    assert t["plc_idx"] == [] and t["drivers"] == [] and not t["gas"] and not t["pulses"]
+    sysm.cfg["CH2_SUPPORTS_HEATER"] = True                                    # D/A CH3 = 히터 출력 — DC2 채널 아님
+    assert RS.part_power(sysm, "ch2")["plc_idx"] == [0, 2]
 
 
 # ───────────── 명령 중복 실행 없음 ─────────────
