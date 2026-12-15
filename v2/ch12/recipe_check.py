@@ -17,6 +17,7 @@ from v2.ch12.process_steps import Caps
 
 E230 = "E230"
 RECIPE_ERROR_PREFIX = "레시피 오류"
+RF_CONT_PULSE_EXCLUSIVE = "RF Power와 RF Pulse는 동시에 사용할 수 없습니다"      # v1 main fb7069b _validate_norm_params(CH2)
 MAX_SHOWN = 20
 
 RAW_FLOAT_KEYS = ("base_pressure", "working_pressure", "process_time", "shutter_delay", "thickness", "dep_rate", "dep.rate",
@@ -27,7 +28,7 @@ RAW_RANGE_KEYS = {"tooling": (10.0, 399.0, "%"), "density": (0.5, 99.99, "g/cm3"
 RAW_INT_KEYS = ("integration_time", "dc_pulse_freq", "dc_pulse_duty_cycle", "rf_pulse_duty_cycle")
 RAW_OFF_TIME_KEYS = ("dc_pulse_off_time",)
 RAW_TF_KEYS = ("gun1", "gun2", "gun3", "use_dc_pulse", "use_rf_pulse", "use_rf_power", "use_dc_power", "use_dc_power2",
-               "Ar", "O2", "N2", "main_shutter", "power_select", "use_heater")
+               "Ar", "O2", "N2", "main_shutter", "power_select", "use_heater", "use_thickness")
 TF_TRUE_TOKENS = ("T", "TRUE", "1", "Y", "YES")
 TF_FALSE_TOKENS = ("F", "FALSE", "0", "N", "NO")
 RAW_ENUM_KEYS = {"chuck_position": ("up", "mid", "down")}
@@ -285,8 +286,8 @@ def check_norm_params(p: dict, chamber: int, caps: Caps, cfg: Mapping[str, Any],
             errs.extend(check_dc_pulse(p))
     else:
         checked = int(p.get("use_g1", False)) + int(p.get("use_g2", False)) + int(p.get("use_g3", False))
-        if checked == 0 or checked == 3:
-            errs.append("G1~G3 중 1개 또는 2개만 선택")
+        if checked == 0:                                   # v1 main fb7069b — 건 3개 허용, 0개만 오류
+            errs.append("G1~G3 중 1개 이상 선택")
         use_rfp, use_dcp = bool(p.get("use_rf_pulse")), bool(p.get("use_dc_pulse"))
         if use_rfp:
             if not caps.rfp:
@@ -302,6 +303,9 @@ def check_norm_params(p: dict, chamber: int, caps: Caps, cfg: Mapping[str, Any],
                 if p.get("dc_pulse_power", 0) <= 0:
                     errs.append("DC Pulse Target Power(W)는 0보다 커야 합니다.")
                 errs.extend(check_dc_pulse(p))
+        # RF 연속 + RF Pulse 동시 사용 금지(v1 main fb7069b — 기준은 시퀀스의 RF 연속 사용과 같다: 체크 + rf_power > 0)
+        if use_rfp and bool(p.get("use_rf_power")) and float(p.get("rf_power", 0) or 0) > 0:
+            errs.append(RF_CONT_PULSE_EXCLUSIVE)
         if not (p.get("use_dc_power") or p.get("use_dc_power2") or p.get("use_rf_power") or use_dcp or use_rfp):
             errs.append("CH2는 DC1/DC2/RF Power 또는 DC/RF Pulse 중 하나 이상 선택 필요")
         if p.get("use_dc_power") and p.get("dc_power", 0) < 0:

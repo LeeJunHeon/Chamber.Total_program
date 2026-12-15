@@ -1,6 +1,6 @@
 """v1 골든과 v2 공정 스텝 비교 — v1 을 import 하지 않고 골든 파일만 읽는다.
 
-(a) v1 저장소의 tests/data/process_sequences_golden.json(6 시나리오, v1 tests/test_process_heater_steps.py 가 만든 것)과
+(a) v1 main 의 tests/data/process_sequences_golden.json(사본 v2/tests/golden/v1_main/tests/data)(6 시나리오, v1 tests/test_process_heater_steps.py 가 만든 것)과
     tests/data/thickness_time_mode_golden.json(4 시나리오)을 v2 로 다시 만든다 — process_sequence.build_sequence(블록 없이)와
     blocks.template_blocks → blocks.expand(기본 템플릿 블록) 둘 다 같아야 한다. eta_rows(ETA 하한)는 eta.py 몫이라 여기서 보지 않는다.
 (b) v2/tests/golden/process_combos.json — v2/tools/v1golden_process_steps.py 가 v1 코드를 실제로 돌려 만든 열 조합(400+ 경우):
@@ -23,8 +23,8 @@ from v2.ch12.process_sequence import build_sequence, validate_sequence, estimate
 from v2.ch12.recipe import normalize_row, read_rows
 from v2.ch12.recipe_check import check_norm_params, check_raw_rows, e230_message
 
-ROOT = Path(__file__).resolve().parents[2]
 GOLD = Path(__file__).resolve().parent / "golden"
+V1_MAIN = GOLD / "v1_main"            # v1 main(V1_BASE) 에서 받은 파일 — 저장소 루트의 옛 v1 사본은 읽지 않는다
 
 
 def _j(x):
@@ -75,7 +75,7 @@ def _golden_caps(ch: int) -> ps.Caps:
 @pytest.mark.parametrize("fname,cases", [("process_sequences_golden.json", V1_CASES),
                                          ("thickness_time_mode_golden.json", THK_CASES)])
 def test_v1_repo_golden(fname, cases):
-    golden = json.loads((ROOT / "tests" / "data" / fname).read_text(encoding="utf-8"))
+    golden = json.loads((V1_MAIN / "tests" / "data" / fname).read_text(encoding="utf-8"))
     assert set(cases) <= set(golden)
     for name, (ch, p) in cases.items():
         caps = _golden_caps(ch)

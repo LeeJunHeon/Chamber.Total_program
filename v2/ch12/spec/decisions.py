@@ -1040,3 +1040,24 @@ DECISIONS += [
          where="v2/ch12/drivers/mfc.py(zero_wait·zero_wait_text); drivers/mfc_ops.py(zeroing_guarded); process_view.py(wait_text); "
                "snapshot_fields.py; hub.py(waitText); web_schema.py; v2/tests/test_zero_wait_text.py"),
 ]
+
+DECISIONS += [
+    dict(id="D440", title="2026-12-15 RF 연속 안전장치 A~D(v1 main 3c45884) — v2 와 다른 두 곳",
+         decision="v1 의 판정식·문구·설정 10개·기본값을 그대로 옮겼다. 다른 곳 ① A(요구값 상한) = min(운전 상한, max(목표×RF_FOLLOW_MAX_RATIO, "
+                  "목표+RF_FOLLOW_MIN_MARGIN_W)) — v1 은 RF_MAX_POWER(600)로 잘랐지만 v2 는 보내는 W 가 운전 상한(RF_OPERATING_MAX_W, D432)까지라 "
+                  "그대로면 목표 > 약 276 W 에서 상한에 닿지 않아 A 가 걸리지 않는다. ② HOLD(일시정지, 11-09 C3 — v1 에 없음) 중에는 Ref.p 대기와 "
+                  "같이 A 시간을 진행하지 않는다(HOLD 는 목표를 그 순간 출력으로 고정하므로 상한·미달 판정이 뜻이 없다). 직접 모드(Plasma Cleaning·"
+                  "CHAMBER_RF_CONT_DIRECT_MODE)는 v1 처럼 해당 없음. 설정은 매번 cfg 에서 읽어(v1 reload_runtime_cfg) 바꾼 값이 다음 판정부터 적용.",
+         reason="사용자 지시 2026-12-15(v1 main 기준 맞추기 ■1)", confirm=False,
+         where="v2/ch12/drivers/rf.py; v2/ch12/params/rf.py; v2/tests/test_rf_power_guards.py"),
+    dict(id="D441", title="2026-12-15 v1 main fb7069b·13640f5·f602691·da1986e 반영 — 설정 위치·화면",
+         decision="① PROCESS_POWER_SELECT_AUTO_ENABLED 는 v1 처럼 채널 값 — v2 키 CH1_·CH2_PROCESS_POWER_SELECT_AUTO_ENABLED(기본 true). v1 은 "
+                  "settings.json common 구역에만 넣으면 효과 없이 받아들였지만 v2 변환 도구는 '담당 조각 없음' 오류로 알린다(PROCESS_GAS_STEP_LEVELS 와 "
+                  "같은 규칙). 꺼짐 로그는 시퀀스(시작·STOP 종료 절차·블록 펼치기)마다 한 번. ② use_thickness 열(process_time 뒤)·E849 시작 거절은 "
+                  "v1 그대로, v1 화면의 Process Time 자동 계산·체크박스·두께 창 체크는 Qt 화면이 없는 v2 에서 웹 레시피 편집기 몫(열 설명·검사 규칙은 "
+                  "묶음으로 나감). ③ 정상 종료 절차의 RF 연속 끄기는 파워 끄기 중 가장 나중(가스 Flow Off 바로 앞) — STOP·이상 중단 정지 순서 표"
+                  "(safety_rules.STOP_SEQUENCE)도 같은 순서로 바꿨다. 긴급 종료(emergency_steps)는 v1 처럼 그대로.",
+         reason="사용자 지시 2026-12-15(v1 main 기준 맞추기 ■1)", confirm=False,
+         where="v2/ch12/process_steps.py; v2/ch12/params/core.py; v2/ch12/recipe.py; v2/ch12/thickness.py; v2/ch12/safety_rules.py; "
+               "v2/tools/convert_v1_config.py; v2/tests/test_power_select_auto.py·test_use_thickness.py·test_power_combo_rules.py"),
+]

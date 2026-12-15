@@ -2,6 +2,7 @@
 
 v1 RFPowerAsync 는 cfg 없이 만들어져 config_common(= settings.json common) 값을 쓴다(runtime/chamber_runtime.py:776-786,
 device/rf_power.py:67-68). 그래서 ch2.RF_REFLECTED_THRESHOLD_W 는 읽히지 않고 common 50.0 이 쓰인다(inv_cfg ⚠).
+안전장치 A~D 10개(v1 main 3c45884)는 config_common 값 그대로(settings.json common 에도 같은 값).
 일반 모드의 fine_up 3.0·overshoot ramp_down 1.0 W 는 reload 에서 갱신되지 않는 생성자 기본값이라 키가 없다(device/rf_power.py:113-117).
 코드 기본값과 설정값이 다른 곳은 v1 이 실제로 쓰던 설정값: blind 도달 시간 150 s(코드 60), rampdown 간격 1000 ms(코드 50).
 """
@@ -48,6 +49,29 @@ PARAMS: tuple = (
     p("RF_BLIND_RAMP_REACH_TIMEOUT_S", _G, "Blind ramp 도달 시간 한도", "s", F, 150.0, 0.0, 3600.0, safety=H,
       v1_default=60.0, src="config/settings.json:106 · device/rf_power.py:205",
       desc="REF 감시 전 이 시간이 넘도록 FWD 가 임계에 못 닿으면 실패(시작 뒤 FWD 0.0 이 계속돼도 같은 시간). 0=사용하지 않음"),
+    # RF 연속 안전장치 A~D(v1 main 3c45884 — drivers/rf.py, 직접 모드 아닌 경로만). 각각 false 면 예전 동작
+    p("RF_FOLLOW_GUARD_ENABLED", _G, "RF 요구값 상한·추종 실패 사용", "", B, True, safety=H, src="lib/config_common.py:194 · device/rf_power.py _follow_cap_w",
+      desc="요구값(보내는 W)을 목표 기준 상한까지만 올리고, 상한에 닿은 채 FWD 가 목표에 못 미치는 시간이 길면 실패로 멈춥니다"),
+    p("RF_FOLLOW_MAX_RATIO", _G, "RF 요구값 상한 비율", "", F, 1.3, 1.0, 10.0, safety=H, src="lib/config_common.py:195",
+      desc="상한 = 목표 × 이 비율(목표 90 W → 117 W). 목표 + 최소 여유보다 낮아지지 않고 운전 상한을 넘지 않습니다",
+      note="v1 은 상한을 RF_MAX_POWER 로 잘랐다 — v2 는 보내는 W 가 운전 상한(D432)까지라 운전 상한으로 자른다(D440)"),
+    p("RF_FOLLOW_MIN_MARGIN_W", _G, "RF 요구값 상한 최소 여유", "W", F, 10.0, 0.0, 600.0, safety=H, src="lib/config_common.py:196",
+      desc="상한이 목표 + 이 값보다 낮아지지 않습니다"),
+    p("RF_FOLLOW_WAIT_S", _G, "RF 추종 실패 판정 시간", "s", F, 60.0, 1.0, 3600.0, safety=H, src="lib/config_common.py:197",
+      desc="상한에 닿은 채 FWD < 목표 − 허용 오차 가 이 시간 계속되면 실패(Ref.p 대기 중에는 시간을 세지 않음)"),
+    p("RF_REF_RATIO_GUARD_ENABLED", _G, "RF 목표 도달 뒤 Reflected 비율 한계 사용", "", B, True, safety=H,
+      src="lib/config_common.py:199 · device/rf_power.py _ref_limit",
+      desc="목표에 도달한 뒤 Reflected 한계를 목표에 비례해 낮춥니다. 도달 전은 RF Reflected 감시 임계 그대로"),
+    p("RF_REF_RATIO_AFTER_REACH", _G, "RF 목표 도달 뒤 Reflected 한계 비율", "", F, 0.30, 0.0, 1.0, safety=H, src="lib/config_common.py:200",
+      desc="한계 = min(감시 임계, max(목표 × 이 비율, 최소값)) — 목표 90 W → 27 W"),
+    p("RF_REF_RATIO_MIN_W", _G, "RF 목표 도달 뒤 Reflected 한계 최소값", "W", F, 5.0, 0.0, 600.0, safety=H, src="lib/config_common.py:201"),
+    p("RF_BLIND_REACH_CONSEC_ENABLED", _G, "RF Blind 도달 연속 판정 사용", "", B, True, safety=H,
+      src="lib/config_common.py:203 · device/rf_power.py _blind_consec_need", desc="false 면 FWD 가 임계에 한 번 닿으면 도달"),
+    p("RF_BLIND_REACH_CONSEC_N", _G, "RF Blind 도달 연속 횟수", "회", I, 3, 1, 100, safety=H, src="lib/config_common.py:204",
+      desc="FWD ≥ Blind 임계가 이 횟수 연속이어야 안정화 대기로 넘어갑니다(1 이하 = 한 번)"),
+    p("RF_RAMPDOWN_FROM_ACTUAL_ENABLED", _G, "RF 정지 램프 시작값 = 실제 출력", "", B, True, safety=H,
+      src="lib/config_common.py:206 · device/rf_power.py _rampdown_start_from_actual",
+      desc="정지 때 마지막 요구값 대신 최근 FWD 로 램프 시작값을 정합니다. 출력이 없으면 램프 없이 0 W 확인 뒤 SET OFF"),
     p("PLC_RF_CH1_FWD_A", _G, "RF CH1(Plasma Cleaning) Forward 기울기", "", F, 0.1503488383, -100.0, 100.0, safety=H, src="lib/config_common.py:703"),
     p("PLC_RF_CH1_FWD_B", _G, "RF CH1(Plasma Cleaning) Forward 오프셋", "W", F, 3.0664228165, -1000.0, 1000.0, safety=H, src="lib/config_common.py:704"),
     p("PLC_RF_CH1_REF_A", _G, "RF CH1(Plasma Cleaning) Reflected 기울기", "", F, 0.1565388751, -100.0, 100.0, safety=H, src="lib/config_common.py:705"),

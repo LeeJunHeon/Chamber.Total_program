@@ -239,8 +239,9 @@ def test_emergency_and_force_all():
     assert all(s.no_wait for s in em) and [s.parallel for s in em if s.action.endswith("STOP")] == [True, True]
     assert [s.message for s in em][-3:] == ["[긴급] Ch1(AR) FLOW OFF", "[긴급] AR 가스 즉시 차단", "[긴급] 메인 밸브 즉시 닫기"]
     full = ps.shutdown_steps(sc, ps.Uses(), force_all=True)
-    assert [s.action for s in full][1:6] == ["DC_POWER_STOP", "DC2_POWER_STOP", "RF_POWER_STOP", "DC_PULSE_STOP",
-                                              "RF_PULSE_STOP"]
+    # v1 main 13640f5 — RF 연속은 파워 끄기 중 가장 나중(RF Pulse·CH2 Power Select OFF 뒤)
+    assert [s.action for s in full][1:7] == ["DC_POWER_STOP", "DC2_POWER_STOP", "DC_PULSE_STOP", "RF_PULSE_STOP",
+                                              "PLC_CMD", "RF_POWER_STOP"]
     assert [s.message for s in full if s.message.startswith("Gun Shutter")] == [f"Gun Shutter G{i} 닫기" for i in (1, 2, 3)]
 
 

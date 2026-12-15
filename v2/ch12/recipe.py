@@ -33,10 +33,10 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from v2.ch12.process_steps import Caps
 
-# recipes/Recipe_Template.csv:1 — 열 48개(순서)
+# recipes/Recipe_Template.csv:1 — 열 49개(순서, v1 main f602691 에서 process_time 뒤 use_thickness 추가)
 TEMPLATE_COLUMNS: tuple = (
     "#", "Process_name", "delay", "chuck_position", "main_shutter", "integration_time", "Ar", "O2", "N2", "Ar_flow",
-    "O2_flow", "N2_flow", "base_pressure", "working_pressure", "shutter_delay", "process_time", "dep_rate", "thickness",
+    "O2_flow", "N2_flow", "base_pressure", "working_pressure", "shutter_delay", "process_time", "use_thickness", "dep_rate", "thickness",
     "tooling", "density", "z_factor", "gun1", "gun2", "gun3", "G1 Target", "G2 Target", "G3 Target", "power_select",
     "use_dc_power", "dc_power", "use_dc_power2", "dc_power2", "use_rf_power", "rf_power", "use_dc_pulse", "dc_pulse_power",
     "dc_pulse_freq", "dc_pulse_off_time", "use_rf_pulse", "rf_pulse_power", "rf_pulse_freq", "rf_pulse_duty_cycle",
@@ -62,8 +62,10 @@ COLUMN_DOC: Dict[str, tuple] = {
     "working_pressure": ("작업 압력(SP1·채널 SP 대기 목표, < 부스트 목표면 SP2 먼저)", "mTorr", "0", "working_pressure"),
     "shutter_delay": ("Shutter Delay", "분", "0(단계 없음)", "shutter_delay"),
     "process_time": ("메인 공정 시간(비면 thickness÷dep_rate 역산)", "분", "0", "process_time"),
+    "use_thickness": ("T 면 두께 모니터로 종료(Thickness 모드 — 두께 모니터 채널만, 아니면 시작 거절 E849). F·공란·열 없음 = 시간 종료",
+                      "T/F", "F", "use_thickness"),
     "dep_rate": ("증착률(헤더 dep.rate 도 됨, >0 만)", "nm/s", "없음", "dep_rate"),
-    "thickness": ("목표 두께(두께 모니터 채널이면 Thickness 모드)", "nm", "없음", "thickness"),
+    "thickness": ("목표 두께(use_thickness=T 면 Thickness 모드 종료 기준, 아니면 process_time 역산·기록만)", "nm", "없음", "thickness"),
     "tooling": ("Thickness 모드 재료값 tooling(10~399)", "%", "Factor 설정", "tooling"),
     "density": ("재료 밀도(0.5~99.99)", "g/cm3", "Factor 설정", "density"),
     "z_factor": ("Z-factor(0.1~9.999)", "", "Factor 설정", "z_factor"),
@@ -282,13 +284,11 @@ def mark_test_row(row: dict) -> bool:
     return True
 
 
-def thickness_mode_of(thickness: Any, supported: bool) -> bool:
-    """controller/thickness_process.py:63-68 — 두께 모니터 채널이고 thickness > 0."""
-    try:
-        t = float(str(thickness).strip()) if thickness is not None and str(thickness).strip() else 0.0
-    except Exception:
-        t = 0.0
-    return bool(supported) and t > 0.0
+def thickness_mode_of(use_thickness: Any, supported: bool) -> bool:
+    """Thickness 모드 = use_thickness 켜짐 + 두께 모니터 채널(v1 main f602691 controller/thickness_process.thickness_mode_of —
+    한 곳: thickness_judge.thickness_mode_of). thickness 값만으로는 Thickness 모드가 되지 않는다."""
+    from v2.ch12.thickness_judge import thickness_mode_of as _f
+    return _f(use_thickness, supported)
 
 
 # ───────────── 정규화 ─────────────
@@ -430,6 +430,7 @@ def normalize_row(raw: Mapping[str, Any], chamber: int, caps: Caps, *, ui_target
         "G3 Target": g3t, "use_power_select": tf(raw.get("power_select", "F")), "chuck_position": pos,
         "use_heater": tf(raw.get("use_heater", "F")), "heater_temp": opt_float("heater_temp"),
         "heater_ramp": opt_float("heater_ramp"), "heater_soak": opt_float("heater_soak"),
+        "use_thickness": tf(raw.get("use_thickness", "F")),   # 두께 모니터로 종료(Thickness 모드) — 공란·열 없음 = 미사용(f602691)
         "tooling": opt_float("tooling"), "density": opt_float("density"), "z_factor": opt_float("z_factor"),
     }
     if not res["use_heater"] and (res["heater_temp"] is not None or res["heater_ramp"] is not None

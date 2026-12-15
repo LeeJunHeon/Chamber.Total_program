@@ -27,6 +27,8 @@ from v2.ch12.params._base import (
     ANY, B, Dropped, E, F, H, I, IPV4, JSON_LIST, L, LIVE, RESTART, S, V2, inst, need, p, rule, secret,
 )
 
+_PS_AUTO_DESC = ("공정이 SW_POWER_SELECT 를 자동으로 켜고 끕니다(RF 연속 시작 전 OFF, RF Pulse 시작 전 ON·종료 때 OFF). "
+                 "false 면 그 단계를 만들지 않고 릴레이를 그대로 둡니다(SW_RF_SELECT·안정화 대기는 그대로)")
 _W = ('사용자 확인 필요: v1 은 settings.json common 값이 채널 모듈에 닿지 않았다(config_ch1/2 가 import 때 config_common .py 값을 복사 — inv_cfg ⚠). 기본값은 v1 이 실제로 쓰던 .py 값, v2 는 이 값이 채널 키가 없는 채널에 쓰인다')
 _MIX = ('사용자 확인 필요: v1 은 읽는 곳마다 출처가 달랐다(채널 모듈 경로는 common 값 무효, 나머지는 config_common) — 지금 값이 같아 동작 차이 없음, v2 는 키 하나')
 
@@ -252,6 +254,14 @@ PARAMS: tuple = (
     p("CH2_PROCESS_GAS_STEP_LEVELS", "process", "CH2 가스 단계 설정", "sccm", S, '{"O2": [9.0, 9.5]}', safety=H, pattern=JSON_DICT,
       src="lib/config_ch2.py PROCESS_GAS_STEP_LEVELS · config/settings.json(ch2) · controller/process_controller.py _gas_step_levels(main 27decba)",
       desc=_GAS_STEP_DESC),
+    # Power Select 자동 제어(v1 main da1986e) — v1 은 settings.json ch2 구역 값(코드 기본 True). CH1 은 SW_POWER_SELECT 단계가 없다
+    p("CH1_PROCESS_POWER_SELECT_AUTO_ENABLED", "process", "CH1 Power Select 자동 제어", "", B, True, safety=H,
+      v1_key="(code).PROCESS_POWER_SELECT_AUTO_ENABLED",
+      src="lib/config_common.py PROCESS_POWER_SELECT_AUTO_ENABLED · controller/process_controller.py _power_select_auto_on(main da1986e)",
+      desc=_PS_AUTO_DESC),
+    p("CH2_PROCESS_POWER_SELECT_AUTO_ENABLED", "process", "CH2 Power Select 자동 제어", "", B, True, safety=H,
+      src="config/settings.json(ch2) PROCESS_POWER_SELECT_AUTO_ENABLED · controller/process_controller.py _power_select_auto_on(main da1986e)",
+      desc=_PS_AUTO_DESC),
     inst("PROCESS_LIST_START_DIR", "process", "공정 목록 파일 열기 시작 폴더", S, r"\\VanaM_NAS\VanaM_toShare", safety=L,
        pattern=ANY, pending=True, src="lib/config_common.py:725 · runtime/chamber_runtime.py:3362",
        desc="공정 목록(레시피) 파일 열기 시작 폴더",

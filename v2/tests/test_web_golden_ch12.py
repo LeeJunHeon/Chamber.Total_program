@@ -59,7 +59,8 @@ def test_value_rules_each_fire():
     d = DATA[G.FILES[0]]
     marks = {"chamber_only": "에서는 쓸 수 없음", "needs_cap": "꺼져 있음(SUPPORTS_", "gas_flow_blank": "비움 → 0 sccm",
              "ch1_no_n2": "CH1 은 N2 라인 없음", "shutter_gun_exists": "없는 건 셔터", "power_cap": "미지원",
-             "pulse_exclusive": "동시에 사용할 수 없습니다", "rfp_freq_range": "rfp_freq_khz: 허용 범위",
+             "pulse_exclusive": "동시에 사용할 수 없습니다", "rf_cont_pulse_exclusive": "RF Power와 RF Pulse는 동시에",
+             "rfp_freq_range": "rfp_freq_khz: 허용 범위",
              "dcp_off_range": "DC Pulse Off Time", "heater_limit": "°C", "main_change_together": "함께 넣어야 함",
              "heater_wait_target": "펼치기 실패: 히터 도달 대기", "rf_operating_max": "W(운전 상한 RF_OPERATING_MAX_W)"}
     assert set(marks) == {r["id"] for r in WB.VALUE_RULES}

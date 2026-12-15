@@ -122,9 +122,21 @@ def xtal_fail(st: Mapping[str, Any]) -> bool:
     return st.get("crystal_ok") is False and bool(link)
 
 
-def thickness_mode_of(thickness: Any, supported: bool) -> bool:
-    """Thickness 모드 = thickness > 0 이고 그 채널이 두께 모니터를 씀(:63-67). process_time 칸은 보지 않는다."""
-    return bool(supported) and _f(thickness) > 0.0
+def use_thickness_on(v: Any) -> bool:
+    """use_thickness 값 해석(v1 main f602691 use_thickness_on) — bool 이면 그대로, 문자열이면 T/TRUE/1/Y/YES(대소문자 무시)만 켜짐.
+    그 외·None·공란 = 꺼짐."""
+    if isinstance(v, bool):
+        return v
+    if v is None:
+        return False
+    return str(v).strip().upper() in ("T", "TRUE", "1", "Y", "YES")
+
+
+def thickness_mode_of(use_thickness: Any, supported: bool) -> bool:
+    """Thickness 모드 판정(v1 main f602691) — use_thickness 켜짐(체크·레시피 열 T)이고 그 채널이 두께 모니터를 쓴다
+    (SUPPORTS_THICKNESS + 서비스). 아니면 Time 모드(process_time, 비어 있으면 thickness ÷ dep_rate 역산 → 시간 종료).
+    thickness 값만으로는 Thickness 모드가 되지 않는다. 런타임(시작·시퀀스)과 ETA 가 이 한 곳을 쓴다."""
+    return bool(supported) and use_thickness_on(use_thickness)
 
 
 def expected_seconds(thickness_nm: float, dep_rate_nm_s: float) -> float:

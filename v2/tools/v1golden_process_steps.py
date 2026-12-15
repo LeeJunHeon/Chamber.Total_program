@@ -32,7 +32,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 GOLDEN = ROOT / "v2" / "tests" / "golden"
 FILES = GOLDEN / "recipe_files"
-V1_BASE = "27decba2ca5db784d7d73730664e48ab226cd369"   # 2026-11-19 갱신(66efc7b → 2f968be → 9cde7c4 → 3992a58 → 27decba — 가스 도달 판정 3회 연속·O2 단계 설정)
+V1_BASE = "da1986ee7a605af3ee33b4ab9984ce67c0ca5cdb"   # 2026-12-15 갱신(66efc7b → 2f968be → 9cde7c4 → 3992a58 → 27decba → da1986e — 건 3개·RF 연속 먼저·나중 끄기·use_thickness·RF 보호·Power Select 자동 on/off)
 
 
 def _v1():

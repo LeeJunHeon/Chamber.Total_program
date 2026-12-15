@@ -137,7 +137,7 @@ def build_sequence(params: Mapping[str, Any], chamber: int, cfg: Mapping[str, An
             ms = sc.power_select_settle_ms
             steps += [S("DELAY", f"Power Select 안정화 대기 ({ms / 1000:.0f}초)", duration=ms, polling=False, holding=True)]
     log += [("Process", m) for m in unsupported_logs(info)]
-    steps += power_on_steps(sc, **power_kwargs(params, info))
+    steps += power_on_steps(sc, log=log, **power_kwargs(params, info))
     if info["use_rf_pulse"]:
         ms = sc.rf_pulse_post_on_delay_ms
         steps += [S("DELAY", f'Power Delay {ms / 1000.0:.0f}초', duration=ms, polling=False, holding=True)]
@@ -168,7 +168,7 @@ def build_sequence(params: Mapping[str, Any], chamber: int, cfg: Mapping[str, An
             ch_ = {"after_sec": float(mid["t"] - sd_sec), "kind": mid["kind"], "power": mid["power"],
                    "message": pulse_set_message(mid["kind"], mid["power"], mid["t"], "Main")}
         steps += main_steps(pt_min, ims, ch_)
-    steps += shutdown_steps(sc, uses_from_params(params, caps, sc))
+    steps += shutdown_steps(sc, uses_from_params(params, caps, sc), log=log)
     log.append(("Process", SHUTDOWN_LOG))
     return steps
 

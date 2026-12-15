@@ -350,6 +350,9 @@ def _check_one(b: Any, path: str, chamber: int, caps: Caps, cfg: Mapping[str, An
             errs.append(f"{pre}: rf_power: {o['rf_power']:g} > {rf_operating_max(cfg):g} W(운전 상한 RF_OPERATING_MAX_W)")
         if _num(o["dcp_power"]) and _num(o["rfp_power"]):
             errs.append(f"{pre}: RF Pulse와 DC Pulse는 동시에 사용할 수 없습니다 (같은 시리얼 포트)")
+        if _num(o["rf_power"]) and float(o["rf_power"]) > 0 and _num(o["rfp_power"]) and float(o["rfp_power"]) > 0:
+            from v2.ch12.recipe_check import RF_CONT_PULSE_EXCLUSIVE     # v1 main fb7069b — 행 검사와 같은 금지(켜는 순서가 RF 연속 먼저)
+            errs.append(f"{pre}: {RF_CONT_PULSE_EXCLUSIVE}")
         if _num(o["rfp_freq_khz"]):
             fmax = rfp_freq_max_khz(cfg, chamber)
             if not (0.001 <= float(o["rfp_freq_khz"]) <= fmax):

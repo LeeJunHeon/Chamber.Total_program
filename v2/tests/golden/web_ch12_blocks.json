@@ -1,7 +1,7 @@
 {
  "_설명": "챔버12 웹 검사 골든 — 블록 검사·시퀀스 편집(v2.tools.make_web_golden_ch12 가 만든다 — 손으로 고치지 않음). 모양은 생성기 머리말",
  "defsVersion": 1,
- "defsHash": "95b810330ba69e5e0156bdee42f4d0deae504d9ccb082772343f49636a4348c9",
+ "defsHash": "46e657d0ffb8772c37cb42964801fdcb869a7280542d18c5044c0bb8e780f1e5",
  "defs": {
   "version": 1,
   "blocks": {
@@ -1184,6 +1184,15 @@
      "msg": "{pre}: RF Pulse와 DC Pulse는 동시에 사용할 수 없습니다 (같은 시리얼 포트)"
     },
     {
+     "id": "rf_cont_pulse_exclusive",
+     "blocks": [
+      "power_on"
+     ],
+     "kind": "error",
+     "when": "rf_power·rfp_power 둘 다 숫자이고 0 보다 큼(v1 main fb7069b)",
+     "msg": "{pre}: RF Power와 RF Pulse는 동시에 사용할 수 없습니다"
+    },
+    {
      "id": "rfp_freq_range",
      "blocks": [
       "power_on"
@@ -1237,7 +1246,7 @@
     },
     {
      "id": "power",
-     "label": "파워 끄기(DC1·DC2·RF·DC Pulse·RF Pulse, CH2 RF Pulse 뒤 SW_POWER_SELECT OFF)",
+     "label": "파워 끄기(DC1·DC2·DC Pulse·RF Pulse, CH2 RF Pulse 뒤 SW_POWER_SELECT OFF, RF 연속은 가장 나중)",
      "skippable": false
     },
     {
@@ -1725,7 +1734,8 @@
      "max_time_ratio": 2.0,
      "max_time_margin_s": 300.0,
      "gas_steps": {},
-     "gas_steps_error": ""
+     "gas_steps_error": "",
+     "ps_auto": true
     },
     "2": {
      "chamber": 2,
@@ -1764,7 +1774,8 @@
        9.5
       ]
      },
-     "gas_steps_error": ""
+     "gas_steps_error": "",
+     "ps_auto": true
     }
    },
    "rfpFreqMaxHzDefault": 30000.0
@@ -1787,6 +1798,7 @@
     "working_pressure",
     "shutter_delay",
     "process_time",
+    "use_thickness",
     "dep_rate",
     "thickness",
     "tooling",
@@ -1929,6 +1941,12 @@
      "blank": "0",
      "key": "process_time"
     },
+    "use_thickness": {
+     "desc": "T 면 두께 모니터로 종료(Thickness 모드 — 두께 모니터 채널만, 아니면 시작 거절 E849). F·공란·열 없음 = 시간 종료",
+     "unit": "T/F",
+     "blank": "F",
+     "key": "use_thickness"
+    },
     "dep_rate": {
      "desc": "증착률(헤더 dep.rate 도 됨, >0 만)",
      "unit": "nm/s",
@@ -1936,7 +1954,7 @@
      "key": "dep_rate"
     },
     "thickness": {
-     "desc": "목표 두께(두께 모니터 채널이면 Thickness 모드)",
+     "desc": "목표 두께(use_thickness=T 면 Thickness 모드 종료 기준, 아니면 process_time 역산·기록만)",
      "unit": "nm",
      "blank": "없음",
      "key": "thickness"
@@ -2205,7 +2223,8 @@
      "N2",
      "main_shutter",
      "power_select",
-     "use_heater"
+     "use_heater",
+     "use_thickness"
     ],
     "tfTrue": [
      "T",
@@ -2255,6 +2274,7 @@
  "cfg": {
   "CH1_PROCESS_GAS_STEP_LEVELS": "{}",
   "CH1_PROCESS_GUN_SHUTTERS": "[]",
+  "CH1_PROCESS_POWER_SELECT_AUTO_ENABLED": true,
   "CH1_PROCESS_PRESSURE_CONTROL_SP_INDEX": 3,
   "CH1_PROCESS_PRESSURE_CONTROL_SP_LABEL": "SP3",
   "CH1_PROCESS_PRESSURE_CONTROL_SP_ON_CMD": "SP3_ON",
@@ -2270,6 +2290,7 @@
   "CH2_PC_RF_PULSE_POST_ON_DELAY_MS": 30000,
   "CH2_PROCESS_GAS_STEP_LEVELS": "{\"O2\": [9.0, 9.5]}",
   "CH2_PROCESS_GUN_SHUTTERS": "[\"G1\", \"G2\", \"G3\"]",
+  "CH2_PROCESS_POWER_SELECT_AUTO_ENABLED": true,
   "CH2_PROCESS_PRESSURE_CONTROL_SP_INDEX": 4,
   "CH2_PROCESS_PRESSURE_CONTROL_SP_LABEL": "SP4",
   "CH2_PROCESS_PRESSURE_CONTROL_SP_ON_CMD": "SP4_ON",
@@ -2365,6 +2386,7 @@
   {"name": "err_power_cap_ch1", "covers": ["power_cap"], "ch": 1, "blocks": [{"type": "power_on", "params": {"dc_power": 10.0, "dc2_power": 5.0, "rf_power": 1.0}}], "cfgOver": {}, "clean": null, "errors": ["블록 1(power_on): dc_power: 이 챔버는 DC 연속 미지원", "블록 1(power_on): dc2_power: 이 챔버는 DC2(폐지 — 히터와 배타) 미지원", "블록 1(power_on): rf_power: 이 챔버는 RF 연속 미지원"], "warnings": [], "autoEndStop": null},
   {"name": "err_power_cap_ch2", "covers": ["power_cap", "pulse_exclusive"], "ch": 2, "blocks": [{"type": "power_on", "params": {"dc2_power": 5.0}}, {"type": "power_on", "params": {"dcp_power": 1.0, "rfp_power": 2.0}}], "cfgOver": {"CH2_SUPPORTS_DCPULSE": false, "CH2_SUPPORTS_RFPULSE": false}, "clean": null, "errors": ["블록 1(power_on): dc2_power: 이 챔버는 DC2(폐지 — 히터와 배타) 미지원", "블록 2(power_on): dcp_power: 이 챔버는 DC Pulse 미지원", "블록 2(power_on): rfp_power: 이 챔버는 RF Pulse 미지원", "블록 2(power_on): RF Pulse와 DC Pulse는 동시에 사용할 수 없습니다 (같은 시리얼 포트)"], "warnings": [], "autoEndStop": null},
   {"name": "err_pulse_exclusive", "covers": ["pulse_exclusive"], "ch": 2, "blocks": [{"type": "power_on", "params": {"dcp_power": 1.0, "rfp_power": 2.0}}], "cfgOver": {}, "clean": null, "errors": ["블록 1(power_on): RF Pulse와 DC Pulse는 동시에 사용할 수 없습니다 (같은 시리얼 포트)"], "warnings": [], "autoEndStop": null},
+  {"name": "err_rf_cont_pulse_exclusive", "covers": ["rf_cont_pulse_exclusive"], "ch": 2, "blocks": [{"type": "power_on", "params": {"rf_power": 100.0, "rfp_power": 50.0}}, {"type": "power_on", "params": {"rf_power": 0.0, "rfp_power": 50.0}}], "cfgOver": {}, "clean": null, "errors": ["블록 1(power_on): RF Power와 RF Pulse는 동시에 사용할 수 없습니다", "블록 2(power_on): rf_power: 0.0 ≤ 0"], "warnings": [], "autoEndStop": null},
   {"name": "err_rfp_freq", "covers": ["rfp_freq_range"], "ch": 2, "blocks": [{"type": "power_on", "params": {"rfp_power": 1.0, "rfp_freq_khz": 0.0005}}, {"type": "power_on", "params": {"rfp_power": 1.0, "rfp_freq_khz": 30.5}}, {"type": "power_on", "params": {"rfp_freq_khz": -1}}], "cfgOver": {}, "clean": null, "errors": ["블록 1(power_on): rfp_freq_khz: 허용 범위 0.001~30kHz 밖", "블록 2(power_on): rfp_freq_khz: 허용 범위 0.001~30kHz 밖", "블록 3(power_on): rfp_freq_khz: 허용 범위 0.001~30kHz 밖"], "warnings": [], "autoEndStop": null},
   {"name": "err_rfp_freq_cfg", "covers": ["cfg", "rfp_freq_range"], "ch": 2, "blocks": [{"type": "power_on", "params": {"rfp_power": 1.0, "rfp_freq_khz": 25}}], "cfgOver": {"CH2_RFPULSE_FREQ_MAX_HZ": 20000.5}, "clean": null, "errors": ["블록 1(power_on): rfp_freq_khz: 허용 범위 0.001~20.0005kHz 밖"], "warnings": [], "autoEndStop": null},
   {"name": "err_rfp_freq_cfg_bad", "covers": ["cfg", "rfp_freq_range"], "ch": 2, "blocks": [{"type": "power_on", "params": {"rfp_power": 1.0, "rfp_freq_khz": 31}}], "cfgOver": {"CH2_RFPULSE_FREQ_MAX_HZ": "abc"}, "clean": null, "errors": ["블록 1(power_on): rfp_freq_khz: 허용 범위 0.001~30kHz 밖"], "warnings": [], "autoEndStop": null},

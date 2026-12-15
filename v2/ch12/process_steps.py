@@ -179,6 +179,7 @@ class StepCfg:
     max_time_margin_s: float
     gas_steps: Dict[str, tuple] = field(default_factory=dict)   # 가스 단계 설정(PROCESS_GAS_STEP_LEVELS) — 검사 통과한 값만
     gas_steps_error: str = ""                                   # 설정이 잘못됐으면 v1 E211 detail(시작 전 검사가 거부) — 펼치기는 단계 없이
+    ps_auto: bool = True        # SW_POWER_SELECT 자동 제어(PROCESS_POWER_SELECT_AUTO_ENABLED, v1 main da1986e) — False 면 그 단계를 만들지 않음
 
 
 GAS_STEP_KEY = "PROCESS_GAS_STEP_LEVELS"
@@ -268,7 +269,23 @@ def step_cfg(cfg: Mapping[str, Any], chamber: int) -> StepCfg:
         max_time_ratio=_judge(cfg, ch, "THICKNESS_MAX_TIME_RATIO", 2.0, 1.0, 10.0, w),
         max_time_margin_s=_judge(cfg, ch, "THICKNESS_MAX_TIME_MARGIN_S", 300.0, 0.0, 7200.0, w),
         gas_steps=gs, gas_steps_error=gs_err,
+        ps_auto=_b(_cget(cfg, ch, PS_AUTO_KEY, True)) is not False,
     )
+
+
+# SW_POWER_SELECT 자동 제어(v1 main da1986e process_controller._power_select_auto_on) — v1 은 채널 설정(config_ch2)을 읽는다:
+# settings.json ch2 구역 값 → v2 CH2_PROCESS_POWER_SELECT_AUTO_ENABLED, 없으면 공통 기본 True. 꺼져 있으면 시퀀스를 만들 때마다 한 번 로그
+PS_AUTO_KEY = "PROCESS_POWER_SELECT_AUTO_ENABLED"
+PS_AUTO_OFF_LOG = "Power Select 자동 제어 꺼짐(설정) — SW_POWER_SELECT 를 바꾸지 않음"
+
+
+def ps_auto_on(sc: "StepCfg", log: Optional[list]) -> bool:
+    """v1 _power_select_auto_on — 꺼져 있으면 log 에 PS_AUTO_OFF_LOG 를 한 번만(같은 목록에 이미 있으면 다시 넣지 않음).
+    v1 처럼 SW_POWER_SELECT 단계를 만들 자리에서만 부른다(꺼짐 로그도 그 자리에서만)."""
+    on = bool(getattr(sc, "ps_auto", True))
+    if not on and log is not None and ("Process", PS_AUTO_OFF_LOG) not in log:
+        log.append(("Process", PS_AUTO_OFF_LOG))
+    return on
 
 
 @dataclass(frozen=True)
@@ -582,12 +599,19 @@ def _num(v: Any) -> bool:
 
 def power_on_steps(sc: StepCfg, *, dc: Optional[float] = None, dc2: Optional[float] = None, dcp: Optional[float] = None,
                    dcp_freq: Any = None, dcp_off: Any = None, rfp: Optional[float] = None, rfp_freq_khz: Any = None,
-                   rfp_duty: Any = None, rf: Optional[float] = None) -> List[ProcessStep]:
-    """파워 켜기(2447-2550). 값이 있고 > 0 인 전원만(= v1 use_*). 병렬 = (DC∨DC2)∧(RF∨RF Pulse)."""
+                   rfp_duty: Any = None, rf: Optional[float] = None, log: Optional[list] = None) -> List[ProcessStep]:
+    """파워 켜기(v1 main fb7069b·da1986e _create_process_sequence). 값이 있고 > 0 인 전원만(= v1 use_*).
+    RF 연속을 가장 먼저(램프업이 가장 오래 걸림 — 도달 뒤 다음 전원을 켜도록 parallel=False), 그다음 DC1·DC2·DC Pulse·RF Pulse.
+    병렬 = (DC∨DC2)∧(RF∨RF Pulse) — DC1·RF Pulse 에만(RF 연속은 parallel=False). SW_POWER_SELECT 단계는 ps_auto 일 때만."""
     use_dc, use_dc2, use_rf = (_num(x) and x > 0 for x in (dc, dc2, rf))
     use_dcp, use_rfp = (_num(x) and x > 0 for x in (dcp, rfp))
     par = (use_dc or use_dc2) and (use_rf or use_rfp)
     out: List[ProcessStep] = []
+    if use_rf:
+        # RF 연속 사용 전에 POWER_SELECT = False(RF Pulse 와 같이 쓰는 행은 레시피 검사가 거부 — v1 fb7069b)
+        if not use_rfp and ps_auto_on(sc, log):
+            out.append(S("PLC_CMD", "Power Select OFF (SW_POWER_SELECT)", params=("SW_POWER_SELECT", False)))
+        out.append(S("RF_POWER_SET", f'RF Power {float(rf)}W 설정', value=float(rf), parallel=False, ref="rf.power"))
     if use_dc:
         out.append(S("DC_POWER_SET", f'DC1 Power {float(dc)}W 설정', value=float(dc), parallel=par, ref="dc.power"))
     if use_dc2:
@@ -613,16 +637,12 @@ def power_on_steps(sc: StepCfg, *, dc: Optional[float] = None, dc2: Optional[flo
     hz = int(round(float(rfp_freq_khz) * 1000.0)) if rfp_freq_khz is not None else None
     duty = int(rfp_duty) if rfp_duty is not None else None
     if use_rfp:
-        if sc.chamber == 2:
+        if sc.chamber == 2 and ps_auto_on(sc, log):
             out.append(S("PLC_CMD", "Power Select ON (SW_POWER_SELECT)", params=("SW_POWER_SELECT", True)))
         f_txt = f"{float(rfp_freq_khz):.3f}kHz" if rfp_freq_khz is not None else "keep"
         d_txt = f"{duty}%" if duty is not None else "keep"
         out.append(S("RF_PULSE_START", f'RF Pulse 설정 및 ON (P={float(rfp)}W, f={f_txt}, duty={d_txt})', value=float(rfp),
                      params=(hz, duty), parallel=par, ref="rfp.power"))
-    if use_rf:
-        if not use_rfp:
-            out.append(S("PLC_CMD", "Power Select OFF (SW_POWER_SELECT)", params=("SW_POWER_SELECT", False)))
-        out.append(S("RF_POWER_SET", f'RF Power {float(rf)}W 설정', value=float(rf), parallel=par, ref="rf.power"))
     return out
 
 
@@ -693,7 +713,7 @@ def main_steps(minutes: float, integration_ms: int, change: Optional[Mapping[str
 # 정상 종료 절차 부분(끝 정지 블록 skip 단위) — 파워 끄기(power)·Power Select 릴레이(relay)는 뺄 수 없다
 SHUTDOWN_PARTS: tuple = (
     ("ms_close", "Main Shutter 닫기", True),
-    ("power", "파워 끄기(DC1·DC2·RF·DC Pulse·RF Pulse, CH2 RF Pulse 뒤 SW_POWER_SELECT OFF)", False),
+    ("power", "파워 끄기(DC1·DC2·DC Pulse·RF Pulse, CH2 RF Pulse 뒤 SW_POWER_SELECT OFF, RF 연속은 가장 나중)", False),
     ("flow_off", "MFC Flow Off(쓴 가스, 없으면 전부)", True),
     ("valve_open", "전체 MFC Valve Open", True),
     ("gun_close", "Gun Shutter 닫기", True),
@@ -705,8 +725,10 @@ SHUTDOWN_SKIPPABLE = tuple(p[0] for p in SHUTDOWN_PARTS if p[2])
 SHUTDOWN_MUST_KEEP = tuple(p[0] for p in SHUTDOWN_PARTS if not p[2])
 
 
-def shutdown_steps(sc: StepCfg, u: Uses, *, force_all: bool = False, skip: tuple = ()) -> List[ProcessStep]:
-    """_create_shutdown_sequence(2737-2832) 그대로. skip 은 SHUTDOWN_SKIPPABLE 만(블록 검사가 확인)."""
+def shutdown_steps(sc: StepCfg, u: Uses, *, force_all: bool = False, skip: tuple = (),
+                   log: Optional[list] = None) -> List[ProcessStep]:
+    """_create_shutdown_sequence(v1 main 13640f5·da1986e) 그대로 — RF 연속(1 W/s 하강)은 파워 끄기 중 가장 나중(RF Pulse Off·
+    CH2 Power Select OFF 뒤, 가스 Flow Off 바로 앞). skip 은 SHUTDOWN_SKIPPABLE 만(블록 검사가 확인)."""
     ch = sc.chamber
     sk = set(skip) - set(SHUTDOWN_MUST_KEEP)
     out: List[ProcessStep] = []
@@ -716,14 +738,15 @@ def shutdown_steps(sc: StepCfg, u: Uses, *, force_all: bool = False, skip: tuple
         out.append(S("DC_POWER_STOP", 'DC1 Power Off'))
     if force_all or u.dc2:
         out.append(S("DC2_POWER_STOP", 'DC2 Power Off'))
-    if force_all or u.rf:
-        out.append(S("RF_POWER_STOP", 'RF Power Off'))
     if force_all or u.dcp:
         out.append(S("DC_PULSE_STOP", 'DC Pulse Off'))
     if force_all or u.rfp:
         out.append(S("RF_PULSE_STOP", 'RF Pulse Off'))
-        if ch == 2:
+        if ch == 2 and ps_auto_on(sc, log):
             out.append(S("PLC_CMD", "Power Select OFF (SW_POWER_SELECT)", params=("SW_POWER_SELECT", False)))
+    # RF 연속은 1 W/s 로 내려 오래 걸리므로 전원 OFF 중 가장 나중에 끈다(그동안 다른 전원이 켜진 채 기다리지 않게 — v1 13640f5)
+    if force_all or u.rf:
+        out.append(S("RF_POWER_STOP", 'RF Power Off'))
     if "flow_off" not in sk:
         out += [S("MFC_CMD", f'Ch{i["channel"]}({g}) Flow Off', params=('FLOW_OFF', {'channel': i["channel"]}))
                 for g, i in _gas_sel(sc, u.gases)]
@@ -744,8 +767,9 @@ def shutdown_steps(sc: StepCfg, u: Uses, *, force_all: bool = False, skip: tuple
 SHUTDOWN_LOG = "종료 절차가 생성되었습니다."
 
 
-def emergency_steps(sc: StepCfg, u: Uses) -> List[ProcessStep]:
-    """_create_emergency_shutdown_sequence(2834-2930) — 모두 no_wait, 가스는 쓴 것만(AR·O2·N2 고정 목록)."""
+def emergency_steps(sc: StepCfg, u: Uses, log: Optional[list] = None) -> List[ProcessStep]:
+    """_create_emergency_shutdown_sequence(2834-2930) — 모두 no_wait, 가스는 쓴 것만(AR·O2·N2 고정 목록). 순서는 v1 그대로
+    (13640f5 는 정상 종료만 바꿈), CH2 SW_POWER_SELECT OFF 는 ps_auto 일 때만(da1986e)."""
     ch = sc.chamber
     both = (u.dc or u.dc2 or u.dcp) and (u.rf or u.rfp)
     out = [S("PLC_CMD", '[긴급] Main Shutter 즉시 닫기', params=('MS', False, ch), no_wait=True)]
@@ -757,7 +781,7 @@ def emergency_steps(sc: StepCfg, u: Uses) -> List[ProcessStep]:
         out.append(S("RF_POWER_STOP", '[긴급] RF Power 즉시 차단', parallel=both, no_wait=True))
     if u.rfp:
         out.append(S("RF_PULSE_STOP", '[긴급] RF Pulse 즉시 차단', parallel=both, no_wait=True))
-        if ch == 2:
+        if ch == 2 and ps_auto_on(sc, log):
             out.append(S("PLC_CMD", '[긴급] Power Select 즉시 OFF', params=("SW_POWER_SELECT", False), no_wait=True))
     if u.dcp:
         out.append(S("DC_PULSE_STOP", '[긴급] DC Pulse 즉시 차단', parallel=both, no_wait=True))

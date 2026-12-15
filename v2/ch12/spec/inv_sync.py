@@ -3,6 +3,7 @@
 a6e8d46 터보 꺼짐 지속 알림 / 984556e CH1 TSP 실행 로그의 사용 중 필라멘트·에러 코드 / 2f968be 두께 Time 모드 Factor·영점·기록.
 작업 중 main 에 커밋이 더 생기면 마지막에 다시 확인해 여기에 더한다.
 그 뒤 반영: 3112ea5·3992a58·9cab3bf·f02f20a(11-10), 2fc00c4·8603d5b(11-13), acf3d96·27decba(11-19 — 가스 도달 판정 3회 연속·O2 단계 설정, V1_BASE 27decba).
+fb7069b·13640f5·f602691·3c45884·da1986e(12-15 — CH2 파워 조합·RF 연속 끄기 순서·use_thickness·RF 연속 안전장치 A~D·Power Select 자동 제어 설정, V1_BASE da1986e).
 """
 from __future__ import annotations
 
@@ -237,7 +238,7 @@ ITEMS = [
          desc="설정 키 ch1·ch2.MFC_FLOW_STABLE_COUNT·ch2.PROCESS_GAS_STEP_LEVELS(+ 코드 기본값 {}) — v2 CH1_·CH2_ 키, 변환 도구·담당 표",
          v1="config/settings.json; lib/config_common.py; lib/config_ch2.py",
          v2="v2/ch12/params/mfc.py; v2/ch12/params/core.py; v2/ch12/spec/settings_v1facts.py; v2/ch12/params/ownership.py",
-         test="v2/tests/test_params.py::test_ownership_covers_all_542_v1_keys; v2/tests/test_params.py::test_my_defaults_equal_v1_effective; "
+         test="v2/tests/test_params.py::test_ownership_covers_all_554_v1_keys; v2/tests/test_params.py::test_my_defaults_equal_v1_effective; "
               "v2/tests/test_mfc_flow_stable_count.py::test_default_stable_count_is_three_and_channel_keys", status="done", note=""),
     dict(id="SYNC-544", area="sync",
          desc="v1 requirements 정리(main acf3d96 — pytesseract·matplotlib·scipy 1.14.1 추가, python-docx 삭제, requirements.dev.txt)",
@@ -344,4 +345,59 @@ ITEMS = [
          test="v2/tests/test_pack.py::test_sim_cmd_python_order_and_crlf; v2/tests/test_pack.py::test_robot_server_prints_close_line_on_normal_exit; "
               "v2/tests/test_shutdown.py::test_real_app_signal_marks_journal_and_exits_0",
          status="done", note="윈도우 창 동작은 노트북에서 확인"),
+    dict(id="SYNC-580", area="sync",
+         desc="CH2 파워 조합(main fb7069b): 건 0개만 거부('G1~G3 중 1개 이상 선택' — 3개 허용), RF 연속 + RF Pulse 동시 사용 거부"
+              "('RF Power와 RF Pulse는 동시에 사용할 수 없습니다' — 체크 + rf_power > 0), RF 연속을 맨 먼저 parallel=False 로 켜기(Power Select OFF 바로 뒤)",
+         v1="runtime/chamber_runtime.py _validate_norm_params; controller/process_controller.py _create_process_sequence",
+         v2="v2/ch12/recipe_check.py; v2/ch12/process_steps.py; v2/ch12/blocks.py; v2/ch12/web_blocks.py",
+         test="v2/tests/test_power_combo_rules.py::test_three_guns_three_powers_order; v2/tests/test_power_combo_rules.py::test_ch2_power_on_order; "
+              "v2/tests/test_power_combo_rules.py::test_no_adjacent_parallel_in_allowed_combos; v2/tests/test_power_combo_rules.py::test_ch2_gun_count; "
+              "v2/tests/test_power_combo_rules.py::test_ch2_rf_cont_and_rf_pulse_rejected; v2/tests/test_process_steps_golden.py::test_v1_repo_golden",
+         status="done", note=""),
+    dict(id="SYNC-581", area="sync",
+         desc="정상 종료 절차(main 13640f5): RF 연속 끄기를 펄스 끄기·CH2 Power Select OFF 뒤, 가스 Flow Off 바로 앞으로. 긴급 종료는 그대로. "
+              "v2 STOP·이상 중단 정지 순서 표도 같은 순서",
+         v1="controller/process_controller.py _create_shutdown_sequence", v2="v2/ch12/process_steps.py; v2/ch12/safety_rules.py",
+         test="v2/tests/test_power_combo_rules.py::test_ch2_power_off_order; v2/tests/test_power_combo_rules.py::test_force_all_shutdown_order; "
+              "v2/tests/test_power_combo_rules.py::test_emergency_order_unchanged; v2/tests/test_safety.py::test_stop_sequence_is_v1_shutdown_order_and_fixed",
+         status="done", note=""),
+    dict(id="SYNC-582", area="sync",
+         desc="레시피 열 use_thickness(main f602691 — process_time 뒤): Thickness 모드는 use_thickness=T 이고 두께 모니터 채널일 때만, 열 없는 옛 레시피는 "
+              "시간 모드, T/F 아니면 E230, 미지원 채널에서 T 면 E849 시작 거절(시간으로 바꾸지 않음), ETA·min_total_s 도 같은 규칙",
+         v1="controller/thickness_process.py use_thickness_on·thickness_mode_of; runtime/chamber_runtime.py _thickness_start_plan; "
+            "controller/process_controller.py eta_row_min_seconds; errors/error_registry.py E849; recipes/Recipe_Template.csv",
+         v2="v2/ch12/thickness_judge.py; v2/ch12/thickness.py; v2/ch12/process_preflight.py; v2/ch12/eta.py; v2/ch12/recipe.py; v2/ch12/recipe_check.py; "
+            "v2/ch12/error_codes.py",
+         test="v2/tests/test_use_thickness.py::test_thickness_mode_of; v2/tests/test_use_thickness.py::test_plan_rejects_unsupported_channel_e849; "
+              "v2/tests/test_use_thickness.py::test_eta_row_min_seconds_uses_use_thickness; v2/tests/test_use_thickness.py::test_normalize_use_thickness; "
+              "v2/tests/test_use_thickness.py::test_validate_raw_rows_use_thickness; v2/tests/test_use_thickness.py::test_e849_registered; "
+              "v2/tests/test_use_thickness.py::test_engine_unsupported_channel_e849_rejects_start; v2/tests/test_eta.py::test_thickness_rows_count_shutter_only_when_supported",
+         status="done", note="v1 화면(Process Time 자동 계산·체크박스·두께 창)은 v2 에 Qt 화면이 없어 웹 레시피 편집기 몫(D441 ②)"),
+    dict(id="SYNC-583", area="sync",
+         desc="RF 연속 안전장치(main 3c45884): A 요구값 상한·추종 실패(RF_FOLLOW_*), B 목표 도달 뒤 반사파 비율 한계(RF_REF_RATIO_*), "
+              "C Blind 도달 연속 N회(RF_BLIND_REACH_CONSEC_*), D ramp-down 시작값 = 실제 출력(RF_RAMPDOWN_FROM_ACTUAL_ENABLED) — 플래그 끄면 예전 동작",
+         v1="device/rf_power.py; lib/config_common.py:194-206; config/settings.json", v2="v2/ch12/drivers/rf.py; v2/ch12/params/rf.py",
+         test="v2/tests/test_rf_power_guards.py::test_incident_capped_and_blind_timeout; v2/tests/test_rf_power_guards.py::test_incident_all_flags_off_is_old_behavior; "
+              "v2/tests/test_rf_power_guards.py::test_a_ramping_stops_at_cap_and_fails_after_wait; v2/tests/test_rf_power_guards.py::test_b_target_90_ref_after_reach; "
+              "v2/tests/test_rf_power_guards.py::test_c_needs_three_consecutive; v2/tests/test_rf_power_guards.py::test_d_rampdown_start; "
+              "v2/tests/test_rf_power_guards.py::test_converter_maps_common_values; v2/tests/test_rf.py::test_rf_matches_v1_golden",
+         status="done", note="상한을 운전 상한으로도 자름·HOLD 중 A 시간 멈춤(D440)"),
+    dict(id="SYNC-584", area="sync",
+         desc="ch2.PROCESS_POWER_SELECT_AUTO_ENABLED(main da1986e — 기본 true): false 면 시작·종료·긴급 정지에서 SW_POWER_SELECT 단계를 만들지 않음"
+              "(SW_RF_SELECT·7초 대기는 그대로), 꺼짐 로그는 시퀀스마다 한 번",
+         v1="controller/process_controller.py _power_select_auto_on; lib/config_common.py; lib/config_ch2.py; config/settings.json(ch2)",
+         v2="v2/ch12/process_steps.py; v2/ch12/blocks_expand.py; v2/ch12/process_engine.py; v2/ch12/params/core.py",
+         test="v2/tests/test_power_select_auto.py::test_false_only_removes_power_select_steps; "
+              "v2/tests/test_power_select_auto.py::test_shutdown_force_all_and_emergency_false; "
+              "v2/tests/test_power_select_auto.py::test_template_blocks_same_rule; v2/tests/test_power_select_auto.py::test_settings_ch2_false_changes_ch2_sequence; "
+              "v2/tests/test_power_select_auto.py::test_engine_stop_ch2_rf_pulse",
+         status="done", note="common 구역에만 넣으면 v2 변환 도구가 오류로 알림(D441 ①)"),
+    dict(id="SYNC-585", area="sync",
+         desc="설정 키 common.RF_FOLLOW_GUARD_ENABLED·RF_FOLLOW_MAX_RATIO·RF_FOLLOW_MIN_MARGIN_W·RF_FOLLOW_WAIT_S·RF_REF_RATIO_GUARD_ENABLED·"
+              "RF_REF_RATIO_AFTER_REACH·RF_REF_RATIO_MIN_W·RF_BLIND_REACH_CONSEC_ENABLED·RF_BLIND_REACH_CONSEC_N·RF_RAMPDOWN_FROM_ACTUAL_ENABLED, "
+              "ch2.PROCESS_POWER_SELECT_AUTO_ENABLED(+ 코드 기본값) — v2 키·변환 도구·담당 표",
+         v1="config/settings.json; lib/config_common.py; lib/config_ch2.py",
+         v2="v2/ch12/params/rf.py; v2/ch12/params/core.py; v2/ch12/spec/settings_v1facts.py; v2/ch12/params/ownership.py",
+         test="v2/tests/test_params.py::test_ownership_covers_all_554_v1_keys; v2/tests/test_rf_power_guards.py::test_defaults_are_v1_values; "
+              "v2/tests/test_power_select_auto.py::test_settings_ch2_false_changes_ch2_sequence", status="done", note=""),
 ]

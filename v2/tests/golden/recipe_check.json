@@ -1,5 +1,5 @@
 {
- "v1_base": "27decba2ca5db784d7d73730664e48ab226cd369",
+ "v1_base": "da1986ee7a605af3ee33b4ab9984ce67c0ca5cdb",
  "cfg": {
   "CH1_PROCESS_GAS_INFO": {
    "AR": {
@@ -101,6 +101,7 @@
      "working_pressure": "",
      "shutter_delay": "",
      "process_time": "",
+     "use_thickness": "",
      "dep_rate": "",
      "thickness": "",
      "tooling": "",
@@ -158,6 +159,7 @@
      "working_pressure": "abc",
      "shutter_delay": "",
      "process_time": "5분",
+     "use_thickness": "",
      "dep_rate": "0,05",
      "thickness": "",
      "tooling": "5",
@@ -226,6 +228,7 @@
      "working_pressure": "",
      "shutter_delay": "",
      "process_time": "",
+     "use_thickness": "",
      "dep_rate": "",
      "thickness": "",
      "tooling": "",
@@ -289,6 +292,7 @@
      "working_pressure": "",
      "shutter_delay": "",
      "process_time": "",
+     "use_thickness": "",
      "dep_rate": "",
      "thickness": "",
      "tooling": "",
@@ -339,6 +343,7 @@
      "working_pressure": "",
      "shutter_delay": "",
      "process_time": "",
+     "use_thickness": "",
      "dep_rate": "",
      "thickness": "",
      "tooling": "",
@@ -389,6 +394,7 @@
      "working_pressure": "",
      "shutter_delay": "",
      "process_time": "",
+     "use_thickness": "",
      "dep_rate": "",
      "thickness": "",
      "tooling": "",
@@ -439,6 +445,7 @@
      "working_pressure": "",
      "shutter_delay": "",
      "process_time": "",
+     "use_thickness": "",
      "dep_rate": "",
      "thickness": "",
      "tooling": "",
@@ -489,6 +496,7 @@
      "working_pressure": "",
      "shutter_delay": "",
      "process_time": "",
+     "use_thickness": "",
      "dep_rate": "",
      "thickness": "",
      "tooling": "",
@@ -539,6 +547,7 @@
      "working_pressure": "",
      "shutter_delay": "",
      "process_time": "",
+     "use_thickness": "",
      "dep_rate": "",
      "thickness": "",
      "tooling": "",
@@ -602,6 +611,7 @@
      "working_pressure": "y",
      "shutter_delay": "",
      "process_time": "",
+     "use_thickness": "",
      "dep_rate": "",
      "thickness": "",
      "tooling": "",
@@ -652,6 +662,7 @@
      "working_pressure": "y",
      "shutter_delay": "",
      "process_time": "",
+     "use_thickness": "",
      "dep_rate": "",
      "thickness": "",
      "tooling": "",
@@ -702,6 +713,7 @@
      "working_pressure": "y",
      "shutter_delay": "",
      "process_time": "",
+     "use_thickness": "",
      "dep_rate": "",
      "thickness": "",
      "tooling": "",
@@ -752,6 +764,7 @@
      "working_pressure": "y",
      "shutter_delay": "",
      "process_time": "",
+     "use_thickness": "",
      "dep_rate": "",
      "thickness": "",
      "tooling": "",
@@ -802,6 +815,7 @@
      "working_pressure": "y",
      "shutter_delay": "",
      "process_time": "",
+     "use_thickness": "",
      "dep_rate": "",
      "thickness": "",
      "tooling": "",
@@ -852,6 +866,7 @@
      "working_pressure": "y",
      "shutter_delay": "",
      "process_time": "",
+     "use_thickness": "",
      "dep_rate": "",
      "thickness": "",
      "tooling": "",
@@ -902,6 +917,7 @@
      "working_pressure": "y",
      "shutter_delay": "",
      "process_time": "",
+     "use_thickness": "",
      "dep_rate": "",
      "thickness": "",
      "tooling": "",
@@ -952,6 +968,7 @@
      "working_pressure": "y",
      "shutter_delay": "",
      "process_time": "",
+     "use_thickness": "",
      "dep_rate": "",
      "thickness": "",
      "tooling": "",
@@ -1002,6 +1019,7 @@
      "working_pressure": "y",
      "shutter_delay": "",
      "process_time": "",
+     "use_thickness": "",
      "dep_rate": "",
      "thickness": "",
      "tooling": "",
@@ -1091,6 +1109,7 @@
      "working_pressure": "",
      "shutter_delay": "",
      "process_time": "",
+     "use_thickness": "",
      "dep_rate": "",
      "thickness": "",
      "tooling": "10",
@@ -1141,6 +1160,7 @@
      "working_pressure": "",
      "shutter_delay": "",
      "process_time": "",
+     "use_thickness": "",
      "dep_rate": "",
      "thickness": "",
      "tooling": "399.5",
@@ -1904,7 +1924,6 @@
     "dc_power": -5.0
    },
    "errors": [
-    "G1~G3 중 1개 또는 2개만 선택",
     "DC Target Power(W)는 0 이상이어야 합니다."
    ]
   },
@@ -1931,7 +1950,6 @@
     "dc_power": -5.0
    },
    "errors": [
-    "G1~G3 중 1개 또는 2개만 선택",
     "DC Target Power(W)는 0 이상이어야 합니다."
    ]
   },
@@ -1958,7 +1976,6 @@
     "dc_power": -5.0
    },
    "errors": [
-    "G1~G3 중 1개 또는 2개만 선택",
     "DC Target Power(W)는 0 이상이어야 합니다."
    ]
   },
@@ -1983,7 +2000,7 @@
     "dc_power2": 10.0
    },
    "errors": [
-    "G1~G3 중 1개 또는 2개만 선택",
+    "G1~G3 중 1개 이상 선택",
     "DC2 Power 는 사용할 수 없습니다(DC2 폐지)"
    ]
   },
@@ -2008,7 +2025,7 @@
     "dc_power2": 10.0
    },
    "errors": [
-    "G1~G3 중 1개 또는 2개만 선택",
+    "G1~G3 중 1개 이상 선택",
     "DC2 Power 는 사용할 수 없습니다(DC2 폐지)"
    ]
   },
@@ -2033,7 +2050,7 @@
     "dc_power2": 10.0
    },
    "errors": [
-    "G1~G3 중 1개 또는 2개만 선택",
+    "G1~G3 중 1개 이상 선택",
     "DC2 Power 는 사용할 수 없습니다(DC2 폐지)"
    ]
   },

@@ -106,6 +106,12 @@ EXPORT_VERSION 을 올리고 아래 히스토리에 무엇이 바뀌었는지 �
      PLC_BUTTON·BUZZ_STOP 설명, 블록 main skip 정리 글, 레시피 열 chuck_position 빈 값, 안전 규칙 S4·S18·S37·S39 글, 뺀 설정 사유(D438).
      Z: 새 열 <c>.proc.wait_text(영점 조건을 기다리는 동안 '영점 대기 n s' — 챔버K runState.waitText 와 같은 뜻, 아니면 null) ·
      state chambers.<c>.waitText(D439).
+  21 2026-12-15 v1 main da1986e 맞추기 — 파워: 값 규칙 CH2 건 0개만 거부(3개 허용)·RF 연속+RF Pulse 동시 사용 거부(RF_CONT_PULSE_EXCLUSIVE),
+     정지 순서 STOP_SEQUENCE 에서 RF 연속 끄기를 펄스 끄기 뒤·가스 Flow Off 바로 앞으로(fb7069b·13640f5).
+     T: 레시피 열 use_thickness(process_time 뒤 — Thickness 모드는 T 일 때만, 열 없는 옛 레시피는 미사용), 오류 E849(f602691).
+     R: params RF 연속 안전장치 10개 RF_FOLLOW_GUARD_ENABLED·RF_FOLLOW_MAX_RATIO·RF_FOLLOW_MIN_MARGIN_W·RF_FOLLOW_WAIT_S·
+     RF_REF_RATIO_GUARD_ENABLED·RF_REF_RATIO_AFTER_REACH·RF_REF_RATIO_MIN_W·RF_BLIND_REACH_CONSEC_ENABLED·RF_BLIND_REACH_CONSEC_N·
+     RF_RAMPDOWN_FROM_ACTUAL_ENABLED(3c45884 — D440). S: params CH1_/CH2_PROCESS_POWER_SELECT_AUTO_ENABLED(기본 true, da1986e — D441).
 """
 from __future__ import annotations
 
@@ -121,7 +127,7 @@ from v2.ch12 import snapshot_fields as SF
 from v2.ch12 import web_blocks as WB
 from v2.ch12.hub import optional_module
 
-EXPORT_VERSION = 20
+EXPORT_VERSION = 21
 
 # 웹이 받는 공정 이벤트(엔진이 system.emit(source="process:<c>", kind, event=data) 로 내는 것 — hub 가 run_* 메시지로 바꾼다)
 EVENTS: tuple = (

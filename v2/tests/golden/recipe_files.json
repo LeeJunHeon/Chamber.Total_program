@@ -1,5 +1,5 @@
 {
- "v1_base": "27decba2ca5db784d7d73730664e48ab226cd369",
+ "v1_base": "da1986ee7a605af3ee33b4ab9984ce67c0ca5cdb",
  "files": {
   "Recipe_Template.csv": {
    "rows": [
@@ -66,6 +66,10 @@
      ],
      [
       "process_time",
+      ""
+     ],
+     [
+      "use_thickness",
       ""
      ],
      [
@@ -261,6 +265,10 @@
      [
       "process_time",
       "350"
+     ],
+     [
+      "use_thickness",
+      ""
      ],
      [
       "dep_rate",
@@ -466,6 +474,10 @@
       "350"
      ],
      [
+      "use_thickness",
+      ""
+     ],
+     [
       "dep_rate",
       ""
      ],
@@ -668,6 +680,10 @@
       ""
      ],
      [
+      "use_thickness",
+      ""
+     ],
+     [
       "dep_rate",
       ""
      ],
@@ -862,6 +878,10 @@
       null
      ],
      [
+      "use_thickness",
+      null
+     ],
+     [
       "dep_rate",
       null
      ],
@@ -1053,6 +1073,10 @@
      ],
      [
       "process_time",
+      ""
+     ],
+     [
+      "use_thickness",
       ""
      ],
      [
@@ -1254,6 +1278,10 @@
      ],
      [
       "process_time",
+      null
+     ],
+     [
+      "use_thickness",
       null
      ],
      [

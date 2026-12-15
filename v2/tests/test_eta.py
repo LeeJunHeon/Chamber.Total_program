@@ -11,7 +11,7 @@ import pytest
 from v2.ch12 import eta as E
 from v2.ch12.process_steps import ProcessStep as S
 
-ROOT = Path(__file__).resolve().parents[2]
+V1_MAIN = Path(__file__).resolve().parent / "golden" / "v1_main"     # v1 main(V1_BASE) 사본 — 루트의 옛 v1 아님
 
 
 def test_1_thickness_recipe_matches_runtime_inversion():
@@ -65,13 +65,19 @@ def test_5_edge_cases():
 
 
 def test_thickness_rows_count_shutter_only_when_supported():
+    """v1 main f602691 test_eta_row_min_seconds_uses_use_thickness — use_thickness=T 이고 두께 모니터 채널일 때만 shutter_delay 만,
+    열 없음·F·미지원 채널은 시간(process_time, 비면 thickness ÷ dep_rate)."""
     row = {"shutter_delay": "2", "process_time": "", "thickness": "100", "dep_rate": "0.05"}
-    assert E.eta_row_min_seconds(row, thickness_supported=True) == 120.0
-    assert E.eta_row_min_seconds(row, thickness_supported=False) == pytest.approx((2 + 100 / 0.05 / 60) * 60)
+    t = pytest.approx((2 + 100 / 0.05 / 60) * 60)
+    assert E.eta_row_min_seconds(row, thickness_supported=True) == t                       # 열 없음 → 시간
+    assert E.eta_row_min_seconds(dict(row, use_thickness="T"), thickness_supported=True) == 120.0
+    assert E.eta_row_min_seconds(dict(row, use_thickness="T"), thickness_supported=False) == t
+    assert E.eta_row_min_seconds(dict(row, use_thickness="F"), thickness_supported=True) == t
+    assert E.eta_row_min_seconds(row, thickness_supported=False) == t
 
 
 def test_golden_eta_rows_4250():
-    gold = json.loads((ROOT / "tests" / "data" / "process_sequences_golden.json").read_text(encoding="utf-8"))
+    gold = json.loads((V1_MAIN / "tests" / "data" / "process_sequences_golden.json").read_text(encoding="utf-8"))
     rows = [{"Process_name": "a", "shutter_delay": "5", "process_time": "10"}, {"Process_name": "w", "delay": "20m"},
             {"Process_name": "b", "shutter_delay": "1", "process_time": "", "thickness": "100", "dep_rate": "0.05"}]
     assert E.estimate_min_total_s(rows, {}, 2) == gold["eta_rows"] == 4250

@@ -924,13 +924,14 @@ def test_t061_heater_wait_step_carries_soak():
 
 
 def test_t063_t138_template_column_order():
-    """recipes/Recipe_Template.csv:1 (v1 tests/test_recipe_template.py:50) — 48열, 마지막 4열 use_heater·heater_temp·heater_ramp·
-    heater_soak, thickness 앞 dep_rate·뒤 tooling·density·z_factor, power_change_time·change_power_value 짝; 모든 열에 설명(COLUMN_DOC
-    = v1 설명 시트), heater_soak 단위 분."""
+    """recipes/Recipe_Template.csv:1 (v1 main f602691 tests/test_recipe_template.py:50) — 49열, 마지막 4열 use_heater·heater_temp·
+    heater_ramp·heater_soak, process_time 뒤 use_thickness·dep_rate·thickness·tooling·density·z_factor, power_change_time·
+    change_power_value 짝; 모든 열에 설명(COLUMN_DOC = v1 설명 시트), heater_soak 단위 분."""
     from v2.ch12.recipe import COLUMN_DOC, TEMPLATE_COLUMNS as T
-    assert len(T) == 48 and T[-4:] == ("use_heater", "heater_temp", "heater_ramp", "heater_soak")
-    i = T.index("thickness")
-    assert T[i - 1] == "dep_rate" and T[i + 1:i + 4] == ("tooling", "density", "z_factor")
+    assert len(T) == 49 and T[-4:] == ("use_heater", "heater_temp", "heater_ramp", "heater_soak")
+    i = T.index("process_time")
+    assert T[i + 1:i + 7] == ("use_thickness", "dep_rate", "thickness", "tooling", "density", "z_factor")
+    assert COLUMN_DOC["use_thickness"][1:3] == ("T/F", "F")
     j = T.index("power_change_time")
     assert T[j + 1] == "change_power_value"
     assert set(T) <= set(COLUMN_DOC) and COLUMN_DOC["heater_soak"][1] == "분"
@@ -1075,17 +1076,24 @@ _THK_ETA_ROWS = [
 
 
 def test_t175_t193_eta_rows_time_mode_golden_and_thickness_supported():
-    """골든 eta_rows 4790(두께 변경 전 컨트롤러, 두께 미지원), 두께 지원 채널은 thickness 행에서 메인 시간을 빼고
-    (5+10)×60 + 1200 + 60 + 120 + 90 = 2370, time 행만이면 그대로."""
+    """골든 eta_rows 4790(두께 변경 전 컨트롤러, 두께 미지원), 두께 지원 채널은 use_thickness=T 행에서 메인 시간을 빼고
+    (5+10)×60 + 1200 + 60 + 120 + 90 = 2370, time 행만이면 그대로. thickness 값만 있는 행(use_thickness 없음)은 시간 기준
+    (v1 main f602691 tests/test_thickness_process_steps.py test_thickness_supported_but_time_rows_unchanged)."""
     import json
     from v2.ch12 import eta as E
-    root = Path(__file__).resolve().parents[2]
-    gold = json.loads((root / "tests" / "data" / "thickness_time_mode_golden.json").read_text(encoding="utf-8"))
+    v1_main = Path(__file__).resolve().parent / "golden" / "v1_main"          # v1 main 사본(루트 옛 v1 아님)
+    gold = json.loads((v1_main / "tests" / "data" / "thickness_time_mode_golden.json").read_text(encoding="utf-8"))
     assert E.estimate_min_total_s(_THK_ETA_ROWS, {}, 2) == gold["eta_rows"] == 4790
-    assert E.estimate_min_total_s(_THK_ETA_ROWS, {}, 2, thickness_supported=True) == (5 + 10) * 60 + 1200 + 60 + 120 + 90
+    assert E.estimate_min_total_s(_THK_ETA_ROWS, {}, 2, thickness_supported=True) == gold["eta_rows"]   # 값만 → 시간
+    rows_thk = _THK_ETA_ROWS[:2] + [dict(r, use_thickness="T") for r in _THK_ETA_ROWS[2:]]
+    full = E.estimate_min_total_s(rows_thk, {}, 2, thickness_supported=True)
+    assert full == (5 + 10) * 60 + 1200 + 60 + 120 + 90 < E.estimate_min_total_s(rows_thk, {}, 2)
     t = _THK_ETA_ROWS[:2]
     assert E.estimate_min_total_s(t, {}, 2, thickness_supported=True) == E.estimate_min_total_s(t, {}, 2)
-    assert E.eta_row_min_seconds(_THK_ETA_ROWS[2], True) == 60.0
+    thk_row = dict(_THK_ETA_ROWS[2], use_thickness="T")
+    assert E.eta_row_min_seconds(thk_row, True) == 60.0
+    assert E.eta_row_min_seconds(thk_row, False) == pytest.approx((1 + 100 / 0.05 / 60) * 60)
+    assert E.eta_row_min_seconds(_THK_ETA_ROWS[2], True) == pytest.approx((1 + 100 / 0.05 / 60) * 60)
 
 
 def _thk_steps(**kw):
@@ -1135,7 +1143,7 @@ def test_t177_limit_is_failure_e848_and_closes_shutter_first(tmp_path):
     rig.register_engine("proc.ch2", e)
     p = dict(base_pressure=1e-5, working_pressure=5, process_time=0, shutter_delay=0.05, thickness=1000.0, dep_rate=50.0,
              use_ar=True, ar_flow=20, use_dc_pulse=True, dc_pulse_power=80, dc_pulse_freq=20, use_ms=True, use_g1=True,
-             tooling=100, density=2.0, z_factor=1.0, process_note="thk")
+             tooling=100, density=2.0, z_factor=1.0, process_note="thk", use_thickness=True)   # v1 main f602691 — 명시
     R.run(rig, R.idle(e), max_ticks=1500, hooks=[R.at(2, lambda: e.start(params=p))])
     assert R.ends(e) == [("error", "E848")]
     d = e.last_result

@@ -276,14 +276,15 @@ class SeqStep:
 
 
 _PART_SKIP = {p[0]: p[2] for p in PST.SHUTDOWN_PARTS}
-# 챔버 STOP·이상 중단(v1 _create_shutdown_sequence 순서 — process_steps.shutdown_steps 와 같다). 단계마다 '지금 구간에서 쓴 장비'일 때만.
+# 챔버 STOP·이상 중단(v1 main 13640f5 _create_shutdown_sequence 순서 — process_steps.shutdown_steps 와 같다). 단계마다 '지금 구간에서
+# 쓴 장비'일 때만. RF 연속은 1 W/s 로 내려 오래 걸리므로 파워 끄기 중 가장 나중(가스 흐름 끄기 바로 앞).
 STOP_SEQUENCE: Tuple[SeqStep, ...] = (
     SeqStep(1, "ms_close", "Main 셔터 닫기", "", _PART_SKIP["ms_close"], "PLC MS OFF"),
     SeqStep(2, "power", "DC1 끄기", "DC1 썼으면", False, "DC_POWER_STOP"),
     SeqStep(3, "power", "DC2 끄기", "DC2 썼으면", False, "DC2_POWER_STOP"),
-    SeqStep(4, "power", "RF Power 천천히 끄기", "RF 연속 썼으면", False, "RF_POWER_STOP"),
-    SeqStep(5, "power", "DC Pulse 끄기", "DC Pulse 썼으면", False, "DC_PULSE_STOP"),
-    SeqStep(6, "power", "RF Pulse 끄기", "RF Pulse 썼으면", False, "RF_PULSE_STOP"),
+    SeqStep(4, "power", "DC Pulse 끄기", "DC Pulse 썼으면", False, "DC_PULSE_STOP"),
+    SeqStep(5, "power", "RF Pulse 끄기", "RF Pulse 썼으면", False, "RF_PULSE_STOP"),
+    SeqStep(6, "power", "RF Power 천천히 끄기", "RF 연속 썼으면(파워 끄기 중 가장 나중)", False, "RF_POWER_STOP"),
     SeqStep(7, "flow_off", "가스 흐름 끄기", "", _PART_SKIP["flow_off"], "MFC FLOW_OFF"),
     SeqStep(8, "valve_open", "MFC 밸브 열기", "", _PART_SKIP["valve_open"], "MFC VALVE_OPEN"),
     SeqStep(9, "gun_close", "Gun 셔터 닫기", "쓴 건", _PART_SKIP["gun_close"], "PLC G1~G3 OFF"),

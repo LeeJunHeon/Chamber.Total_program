@@ -83,13 +83,21 @@ def test_golden_scenario_runs_like_expand(tmp_path, name):
     assert rows and rows[-1]["Result"] == "SUCCESS"
 
 
-def test_parallel_block_dc_and_rf_sent_together(tmp_path):
-    """병렬 블록: DC_POWER_SET 과 RF_POWER_SET 사이에 SW_POWER_SELECT OFF 가 끼어 블록이 나뉜다(골든 ch2_dc_rf_boost)."""
+def test_rf_cont_first_then_dc(tmp_path):
+    """RF 연속을 먼저 parallel=False 로 켜고(목표 도달까지 기다림) 그다음 DC — v1 main fb7069b(골든 ch2_dc_rf_boost).
+    RF 램프업이 가장 오래 걸려 다른 전원이 켜진 채 기다리지 않게 한다."""
     rig, e, steps = _run_single(tmp_path, "ch2_dc_rf_boost")
     par = [s.action for s in steps if s.parallel]
-    assert par == ["DC_POWER_SET", "RF_POWER_SET"]
+    assert par == ["DC_POWER_SET"]
+    acts = [s.action for s in steps]
+    i = acts.index("RF_POWER_SET")
+    assert steps[i - 1].message == "Power Select OFF (SW_POWER_SELECT)" and acts[i + 1] == "DC_POWER_SET"
     t = {a: tt for tt, _i, a, _m, sd in e.traces[-1] if not sd}
-    assert t["RF_POWER_SET"] >= t["DC_POWER_SET"]
+    assert t["DC_POWER_SET"] > t["RF_POWER_SET"]
+    lines = R.logs(e)
+    reach = next(k for k, l in enumerate(lines) if "80.0W 도달. 파워 유지 시작" in l)
+    dc_on = next(k for k, l in enumerate(lines) if "DC1 Power 100.0W 설정" in l)
+    assert reach < dc_on                                              # DC 는 RF 목표 도달 뒤에 켠다
 
 
 def test_snapshot_fields_columns_and_targets(tmp_path):
@@ -146,15 +154,15 @@ def test_gate_open_blocks_start(tmp_path):
 
 
 def test_thickness_mode_run_ends_on_target(tmp_path):
-    """열 조합: Thickness 모드(thickness·dep_rate, 두께 모니터 CH2) — 영점 → Main Shutter → THICKNESS_WAIT 목표 도달로 끝.
-    ETA 는 확정하지 않는다(remaining_s=null)."""
+    """열 조합: Thickness 모드(use_thickness=T·thickness·dep_rate, 두께 모니터 CH2 — v1 main f602691 부터 use_thickness 가 있어야
+    Thickness 모드) — 영점 → Main Shutter → THICKNESS_WAIT 목표 도달로 끝. ETA 는 확정하지 않는다(remaining_s=null)."""
     from v2.ch12.process_engine import ProcessEngine
     from v2.ch12.thickness import ThicknessEngine
     rig = R.make(tmp_path, chambers=())
     th = ThicknessEngine(rig.clock, rig.cfg, "ch2", driver=rig.stm["ch2"], settings_dir=tmp_path / "set")
     e = ProcessEngine(rig, "ch2", thickness=th, excel_main_dir=tmp_path / "xl")
     rig.register_engine("proc.ch2", e)
-    p = dict(base_pressure=1e-5, working_pressure=5, process_time=0, shutter_delay=0.05, thickness=3.0, dep_rate=0.05,
+    p = dict(base_pressure=1e-5, working_pressure=5, process_time=0, shutter_delay=0.05, use_thickness=True, thickness=3.0, dep_rate=0.05,
              use_ar=True, ar_flow=20, use_dc_pulse=True, dc_pulse_power=80, dc_pulse_freq=20, use_ms=True, use_g1=True,
              tooling=100, density=2.0, z_factor=1.0, process_note="thk")
     etas = []

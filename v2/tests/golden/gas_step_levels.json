@@ -1,4 +1,4 @@
-{"v1_base": "27decba2ca5db784d7d73730664e48ab226cd369", "cases": [
+{"v1_base": "da1986ee7a605af3ee33b4ab9984ce67c0ca5cdb", "cases": [
 {"ch": 1, "raw": {}, "raw_repr": "{}", "levels": {}, "code": null, "error_text": ""},
 {"ch": 1, "raw": null, "raw_repr": "None", "levels": {}, "code": null, "error_text": ""},
 {"ch": 1, "raw": {"O2": [9.0, 9.5]}, "raw_repr": "{'O2': [9.0, 9.5]}", "levels": {"O2": [9.0, 9.5]}, "code": null, "error_text": ""},

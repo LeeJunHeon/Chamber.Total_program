@@ -31,7 +31,7 @@ def _row(**kw):
 
 def test_template_columns_match_v1_template_file():
     hdr = (GOLD / "Recipe_Template.csv").read_text(encoding="utf-8-sig").splitlines()[0].split(",")
-    assert tuple(h.strip() for h in hdr) == TEMPLATE_COLUMNS and len(TEMPLATE_COLUMNS) == 48
+    assert tuple(h.strip() for h in hdr) == TEMPLATE_COLUMNS and len(TEMPLATE_COLUMNS) == 49     # v1 main f602691 use_thickness
     assert set(TEMPLATE_COLUMNS) <= set(COLUMN_DOC)
 
 
@@ -92,7 +92,9 @@ def test_normalize_misc():
     assert any(m.startswith("process_time 자동 계산: 100.0nm ÷ 0.05nm/s = 33.333분") for m in msgs)
     p = normalize_row(_row(dc_pulse_off_time="dc", integration_time="abc", base_pressure=""), 2, CAPS2)
     assert p["integration_time"] == 60 and p["base_pressure"] == 1e-5
-    assert thickness_mode_of(100.0, True) and not thickness_mode_of(100.0, False) and not thickness_mode_of("", True)
+    # v1 main f602691 — 첫 인자는 use_thickness(T/F·bool). thickness 값만으로는 Thickness 모드가 아니다
+    assert thickness_mode_of("T", True) and not thickness_mode_of("T", False) and not thickness_mode_of("", True)
+    assert not thickness_mode_of(100.0, True) and p["use_thickness"] is False
 
 
 def test_raw_check_messages_and_overflow():

@@ -51,6 +51,8 @@ VALUE_RULES: tuple = (
          msg="{pre}: rf_power: {v:g} > {lim:g} W(운전 상한 RF_OPERATING_MAX_W)"),
     dict(id="pulse_exclusive", blocks=["power_on"], kind="error", when="dcp_power·rfp_power 둘 다 숫자",
          msg="{pre}: RF Pulse와 DC Pulse는 동시에 사용할 수 없습니다 (같은 시리얼 포트)"),
+    dict(id="rf_cont_pulse_exclusive", blocks=["power_on"], kind="error", when="rf_power·rfp_power 둘 다 숫자이고 0 보다 큼(v1 main fb7069b)",
+         msg="{pre}: RF Power와 RF Pulse는 동시에 사용할 수 없습니다"),
     dict(id="rfp_freq_range", blocks=["power_on"], kind="error",
          when="rfp_freq_khz 숫자 · 0.001 ≤ 값 ≤ RFPULSE_FREQ_MAX_HZ/1000(0 이하·오류면 30) 아님",
          msg="{pre}: rfp_freq_khz: 허용 범위 0.001~{fmax:g}kHz 밖"),

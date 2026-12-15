@@ -114,6 +114,7 @@ def derive_params(blocks: List[dict], sc) -> Dict[str, Any]:
             out["process_time"] = float(p["min"])
         elif t == "thickness_main":
             out["thickness"], out["dep_rate"], out["thickness_mode"] = p["target_nm"], p["dep_rate"], True
+            out["use_thickness"] = True                    # 두께 메인 블록 = 두께 모니터로 종료(v1 main f602691 use_thickness=T)
         elif t == "heater_set":
             out["use_heater"], out["heater_temp"] = True, p["target_c"]
             if p.get("ramp_c_per_min") is not None:

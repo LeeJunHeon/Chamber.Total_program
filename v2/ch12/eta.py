@@ -93,12 +93,13 @@ def eta_row_process_time_min(row: Optional[Mapping[str, Any]]) -> float:
 
 
 def eta_row_min_seconds(row: Optional[Mapping[str, Any]], thickness_supported: bool = False) -> float:
-    """행 1개의 최소 초 — delay 행 = 대기 초, Thickness 모드 행 = shutter_delay 만, 그 밖 (shutter_delay + process_time)×60."""
+    """행 1개의 최소 초 — delay 행 = 대기 초, Thickness 모드 행(use_thickness 켜짐 + 두께 모니터 채널, v1 main f602691) =
+    shutter_delay 만, 그 밖 (shutter_delay + process_time)×60."""
     row = row or {}
     d = eta_delay_seconds(row)
     if d > 0:
         return d
-    if thickness_mode_of(row.get("thickness"), thickness_supported):
+    if thickness_mode_of(row.get("use_thickness"), thickness_supported):
         return _f(row.get("shutter_delay", 0)) * 60.0
     return (_f(row.get("shutter_delay", 0)) + eta_row_process_time_min(row)) * 60.0
 

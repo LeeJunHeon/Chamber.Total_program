@@ -17,12 +17,22 @@ v1 이 실제로 쓰던 값: RFPowerAsync 는 cfg 없이 생성 → config_commo
   MAINTAINING: 오차가 연속 2회면 ±0.1 W.
 - stop(): 마지막 전송값에서 RF_RAMP_STEP 씩 CHAMBER_RF_CONT_RAMPDOWN_INTERVAL_MS(1 s) 마다 WRITE(검증 없음) → 0 →
   0 W 확인 → SET OFF(plc_power.ZeroThenOff) → power_off_finished. 쓰기는 safety 요청.
+안전장치 A~D(v1 main 3c45884 — 일반 모드만, 각각 설정으로 끔. 끄면 예전 동작)
+- A 요구값 상한 = min(운전 상한, max(목표 × RF_FOLLOW_MAX_RATIO, 목표 + RF_FOLLOW_MIN_MARGIN_W)). 램프·보정 값이 상한을 넘지 않고,
+  상한에 닿은 채 FWD < 목표 − 허용오차 가 RF_FOLLOW_WAIT_S 초 이어지면 실패(Ref.p 대기·일시정지 중에는 시간을 진행하지 않음).
+  v1 은 RF_MAX_POWER(600) 로 잘랐다 — v2 는 보내는 W 가 운전 상한(R, D432)까지라 상한도 운전 상한으로 자른다(D440).
+- B 목표 도달 뒤 REF 한계 = min(RF_REFLECTED_THRESHOLD_W, max(목표 × RF_REF_RATIO_AFTER_REACH, RF_REF_RATIO_MIN_W)).
+  REF 감시가 안 켜진 채 목표에 닿으면(목표가 Blind 임계 바로 위) 그때 켠다.
+- C Blind 도달 = FWD ≥ 임계가 RF_BLIND_REACH_CONSEC_N 회 연속(0.0 W·임계 미만이면 0 부터).
+- D ramp-down 시작값 = 실제 출력: 출력 없음 실패이거나 최근 2회 FWD ≤ RF_LOW_POWER_THRESH_W 면 램프 없이 0 W 확인 뒤 SET OFF,
+  마지막 측정이 폴링 주기 3배 안이면 min(마지막 요구값, 최근 3회 FWD 최댓값).
 이벤트: PowerEvent(kind = v1 RFPowerEvent: status/display/state_changed/target_reached/target_failed/power_off_finished/
   power_off_failed). 1초 행 블록 'ch2.rf'(PC 는 'pc.rf').
 """
 from __future__ import annotations
 
-from typing import Any, Callable, Dict, List, Optional
+from collections import deque
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from v2.common.snapshot import DeviceBlock, FieldDef, FType
 from v2.common.worker import Request, Result, Status
@@ -99,6 +109,12 @@ class RfPower:
         self._gen = 0
         self.polls = 0                       # 판정에 쓴 측정 수(시험·진단)
         self._stop_done: List[Callable] = []
+        # 안전장치 A~D 런별 상태(v1 main 3c45884 — start() 에서 0)
+        self._follow_acc_s = 0.0                    # A: 상한에 닿은 채 목표 미달 누적 시간(Ref.p 대기·일시정지 중은 멈춤)
+        self._follow_last_ts: Optional[float] = None
+        self._blind_consec_n = 0                    # C: FWD ≥ Blind 임계 연속 횟수
+        self._no_output_fail = False                # D: 이번 실패가 '출력 없음'(시작 0 W 시간 초과·저출력 연속)
+        self._recent_fwd: deque = deque(maxlen=3)   # D: 최근 원시 FWD (시각, W) — 0.0 포함
         plc.register_decoder((self.block,), self._decode, self._read_failed)
 
     # ───────── 설정(매번 cfg 에서 — v1 reload_runtime_cfg) ─────────
@@ -145,6 +161,56 @@ class RfPower:
             v = rated
         return max(0.0, min(rated, v))
 
+    # ───────── 안전장치 A~D 판정(일반 모드만 — v1 main 3c45884) ─────────
+    def _flag(self, k: str) -> bool:
+        return bool(self._g(k, True))
+
+    def _follow_cap_w(self) -> Optional[float]:
+        """A: 요구값 상한(W). 직접 모드이거나 꺼져 있으면 None(운전 상한까지)."""
+        if self.direct or not self._flag("RF_FOLLOW_GUARD_ENABLED"):
+            return None
+        t = float(self.target_power)
+        return min(self.op_max(), max(t * float(self._g("RF_FOLLOW_MAX_RATIO", 1.3)),
+                                      t + float(self._g("RF_FOLLOW_MIN_MARGIN_W", 10.0))))
+
+    def _ref_limit(self) -> Tuple[float, str]:
+        """B: 지금 적용할 REF 한계와 근거 문구. 꺼져 있거나 목표 도달 전이면 (RF_REFLECTED_THRESHOLD_W, '')."""
+        base = self.c("RF_REFLECTED_THRESHOLD_W")
+        after = self.state == "MAINTAINING" or (self.state == "REF_P_WAITING" and self.previous_state == "MAINTAINING")
+        if self.direct or not self._flag("RF_REF_RATIO_GUARD_ENABLED") or not after:
+            return base, ""
+        t = float(self.target_power)
+        r = float(self._g("RF_REF_RATIO_AFTER_REACH", 0.30))
+        mn = float(self._g("RF_REF_RATIO_MIN_W", 5.0))
+        lim = min(base, max(t * r, mn))
+        return lim, f" [목표 도달 후 한계 {lim:.1f}W = min(TH {base:.1f}W, max(목표 {t:.1f}W×{r * 100:.0f}%, 최소 {mn:.1f}W))]"
+
+    def _blind_consec_need(self) -> int:
+        """C: Blind 도달에 필요한 연속 횟수(꺼져 있거나 N ≤ 1 이면 1 — 예전과 같음)."""
+        if self.direct or not self._flag("RF_BLIND_REACH_CONSEC_ENABLED"):
+            return 1
+        return max(1, int(self._g("RF_BLIND_REACH_CONSEC_N", 3)))
+
+    def _rampdown_start_from_actual(self, start_w: float) -> Tuple[float, str]:
+        """D: ramp-down 시작값과 로그 문구(바꾸지 않으면 ''). v1 _rampdown_start_from_actual 그대로."""
+        rec = list(self._recent_fwd)
+        thr = self.c("RF_LOW_POWER_THRESH_W")
+        last2 = rec[-2:]
+        low2 = len(last2) == 2 and all(f <= thr for _, f in last2)
+        if self._no_output_fail or low2:
+            why = "출력 없음 실패" if self._no_output_fail else f"최근 2회 FWD ≤ {thr:.1f}W"
+            return 0.0, f"RF 출력 없음({why}) → ramp-down 없이 0 W 확인 후 SET OFF (요구값 {start_w:.1f}W)"
+        fresh_s = 3.0 * self.p("poll_ms") / 1000.0
+        if rec and (self._mono() - rec[-1][0]) <= fresh_s:
+            mx = max(f for _, f in rec)
+            if mx < start_w:
+                return mx, f"ramp-down 시작값 = 실제 출력: 요구값 {start_w:.1f}W → 최근 FWD 최댓값 {mx:.1f}W"
+        return start_w, ""
+
+    def _guards_reset(self) -> None:
+        self._follow_acc_s, self._follow_last_ts = 0.0, None
+        self._blind_consec_n = 0
+
     def over_limit(self, w: float) -> Optional[str]:
         """운전 상한을 넘는 W 면 거부 글(상한·설정 이름), 아니면 None — 고쳐 쓰지 않는다."""
         lim = self.op_max()
@@ -169,11 +235,13 @@ class RfPower:
     def _status(self, msg: str) -> None:
         self._emit("status", msg)
 
-    def _ref_wait_event(self, phase: str, why: str = "") -> None:
-        """반사파 대기 웹 사건(W-21·22 A) — 대기 시작 1번·끝 1번(풀림·시간 초과·RF 끄기). 공정 txt 의 v1 문구(status)와 따로."""
+    def _ref_wait_event(self, phase: str, why: str = "", th: Optional[float] = None) -> None:
+        """반사파 대기 웹 사건(W-21·22 A) — 대기 시작 1번·끝 1번(풀림·시간 초과·RF 끄기). 공정 txt 의 v1 문구(status)와 따로.
+        th = 지금 적용한 한계(목표 도달 뒤 비율 한계 B 포함 — 없으면 RF_REFLECTED_THRESHOLD_W)."""
         if not self.on_event:
             return
-        th, wait_to = self.c("RF_REFLECTED_THRESHOLD_W"), self.c("RF_REFLECTED_WAIT_TIMEOUT_S")
+        wait_to = self.c("RF_REFLECTED_WAIT_TIMEOUT_S")
+        th = self.c("RF_REFLECTED_THRESHOLD_W") if th is None else float(th)
         ref = round(float(self.reflected_w or 0.0), 1)
         if phase == "start":
             text = f"{ref:g} W 가 기준 {th:g} W 를 넘어 대기 시작 · 최대 {int(wait_to)} s"     # 화면 줄: RF Power | Reflected 대기 | 이 글
@@ -252,6 +320,7 @@ class RfPower:
         self.blind_reach_ts = None
         th = self.c("RF_BLIND_RAMP_FWD_THRESHOLD_W")
         self.ref_armed = self.direct or th <= 0.0 or self.target_power <= th
+        self._guards_reset()                          # A·C 누적은 새 목표 기준으로 처음부터
         if hasattr(self, "sent_target_reached"):
             self.sent_target_reached = False
         self._held = None
@@ -302,6 +371,9 @@ class RfPower:
         self.blind_start_ts = self.clock.monotonic()
         th = self.c("RF_BLIND_RAMP_FWD_THRESHOLD_W")
         self.ref_armed = self.direct or th <= 0.0 or self.target_power <= th
+        self._guards_reset()                          # 안전장치 A~D 런별 상태(꺼져 있어도 초기화만)
+        self._no_output_fail = False
+        self._recent_fwd.clear()
         self._gen += 1
         g = self._gen
 
@@ -423,7 +495,11 @@ class RfPower:
             self._status(f"상태 읽기 요청 실패: {why}")
 
     def _ingest(self, fwd: float, ref: float) -> None:
+        if fwd is not None:
+            self._recent_fwd.append((self._mono(), float(fwd)))   # D: 원시 FWD(0.0 포함) — 아래 0.0 건너뛰기보다 먼저
         if fwd == 0.0 and self.state in ("RAMPING_UP", "BLIND_SETTLE"):
+            if self._blind_consec_need() > 1:
+                self._blind_consec_n = 0                          # C: 0.0 도 임계 미만 측정
             self._zero_start_check()            # 시작 구간 0.0 W 는 판정에 넣지 않는다(device/rf_power.py:589-597)
             return
         self.update_measurements(fwd, ref)
@@ -434,6 +510,7 @@ class RfPower:
             return
         if self._mono() - self.blind_start_ts > to:
             self._status("RF 출력이 나오지 않아 RF 공정을 중단합니다.")
+            self._no_output_fail = True                           # D: 출력 없음 실패 → 정지 때 ramp 없이 0 W
             self._emit("target_failed", f"Blind ramp 도달 시간({int(to)}s) 초과: 시작 뒤 FWD 0.0 W(출력 없음)",
                        reason="RF_NO_OUTPUT")
             self.stop()
@@ -444,6 +521,17 @@ class RfPower:
         self.forward_w, self.reflected_w = float(forward_w or 0.0), float(reflected_w or 0.0)
         self._emit("display", forward=self.forward_w, reflected=self.reflected_w)
         now = self._mono()
+        # 0-C) Blind 도달 연속 횟수(측정마다 — 임계 미만이면 0). 꺼져 있으면(필요 1회) 세지 않는다
+        need = self._blind_consec_need()
+        if need > 1 and not self.ref_armed:
+            bth = self.c("RF_BLIND_RAMP_FWD_THRESHOLD_W")
+            if self.forward_w >= bth:
+                self._blind_consec_n += 1
+                if self._blind_consec_n < need and self.state == "RAMPING_UP":
+                    self._status(f"Blind 임계 도달 {self._blind_consec_n}/{need}회: FWD={self.forward_w:.1f}W "
+                                 f"(임계 {bth:.1f}W) — 연속 {need}회 뒤 안정화 대기")
+            else:
+                self._blind_consec_n = 0
         to = self.c("RF_BLIND_RAMP_REACH_TIMEOUT_S")
         if not self.ref_armed and to > 0.0 and self.state == "RAMPING_UP" and self.blind_start_ts is not None:
             if now - self.blind_start_ts > to:
@@ -453,24 +541,48 @@ class RfPower:
                            reason="RF_BLIND_TIMEOUT")
                 self.stop()
                 return
-        th, wait_to = self.c("RF_REFLECTED_THRESHOLD_W"), self.c("RF_REFLECTED_WAIT_TIMEOUT_S")
+        # 0-A) 요구값이 상한에 닿았는데 FWD 가 목표에 못 미침 — RF_FOLLOW_WAIT_S 연속이면 실패(조정과 무관하게 측정마다)
+        cap = self._follow_cap_w()
+        if cap is not None:
+            at_cap = float(self.current_step) >= cap - 1e-6
+            short = self.forward_w < float(self.target_power) - self.c("RF_TOLERANCE_POWER")
+            if not (at_cap and short):
+                self._follow_acc_s, self._follow_last_ts = 0.0, None
+            elif self.state == "REF_P_WAITING" or getattr(self, "_held", None) is not None:
+                self._follow_last_ts = now                      # Ref.p 대기·일시정지 중에는 시간을 진행하지 않는다
+            else:
+                if self._follow_last_ts is not None:
+                    self._follow_acc_s += now - self._follow_last_ts
+                self._follow_last_ts = now
+                wait = float(self._g("RF_FOLLOW_WAIT_S", 60.0))
+                if self._follow_acc_s >= wait:
+                    self._status("RF 출력이 요구값을 따라오지 않아 RF 공정을 중단합니다.")
+                    t = float(self.target_power)
+                    self._emit("target_failed",
+                               f"RF 요구값 상한 도달 후 {int(wait)}s 동안 목표 미달: 요구값={float(self.current_step):.1f}W"
+                               f"(상한 {cap:.1f}W = 목표의 {(cap / t * 100.0) if t > 0 else 0.0:.0f}%), 목표={t:.1f}W, "
+                               f"FWD={self.forward_w:.1f}W (REF={self.reflected_w:.1f}W)", reason="RF_FOLLOW_FAIL")
+                    self.stop()
+                    return
+        wait_to = self.c("RF_REFLECTED_WAIT_TIMEOUT_S")
         # 여유 폭(W-21·22 A): 대기는 REF > 기준이면 시작하고 'REF ≤ 기준 − RF_REFLECTED_HYST_W' 일 때만 풀린다. 그 사이면 대기를 이어 가고
         # 시간은 대기 시작부터 이어서 센다(기준을 오가도 시간 초과가 난다). 0 이면 v1 그대로(기준 이하면 곧바로 풀림)
         hyst = max(0.0, float(self._g("RF_REFLECTED_HYST_W", 1.0) or 0.0))
         if self.ref_armed:
             waiting = self.state == "REF_P_WAITING"
+            th, why = self._ref_limit()                 # B: 목표 도달 뒤 비율 한계(꺼져 있으면 TH 그대로·문구 없음)
             if self.reflected_w > th or (waiting and self.reflected_w > th - hyst):
                 if not waiting:
                     self.previous_state, self.state = self.state, "REF_P_WAITING"
                     self.ref_wait_start = now
-                    self._status(f"Ref.p({self.reflected_w:.1f}W) 안정화 대기 시작 (최대 {int(wait_to)}초)")
+                    self._status(f"Ref.p({self.reflected_w:.1f}W) 안정화 대기 시작 (최대 {int(wait_to)}초){why}")
                     self._ref_wait_open = True
-                    self._ref_wait_event("start")
+                    self._ref_wait_event("start", th=th)
                 elif now - (self.ref_wait_start or 0.0) > wait_to:
                     self._status("Ref.p 안정화 시간 초과. 즉시 중단합니다.")
                     self._ref_wait_end("시간 초과")
                     self._emit("target_failed", f"Ref.p(REF) 안정화 시간({int(wait_to)}s) 초과: REF={self.reflected_w:.1f}W "
-                                                f"> TH={th:.1f}W", reason="RF_REF_TIMEOUT")
+                                                f"> TH={th:.1f}W{why}", reason="RF_REF_TIMEOUT")
                     self.stop()
                 return
             if waiting:
@@ -484,6 +596,7 @@ class RfPower:
                 self._status(f"저출력 감지: Forward={self.forward_w:.1f}W ({self.low_power_n}/{n})")
                 if self.low_power_n >= n:
                     self._status("Forward power가 너무 낮아 RF 공정을 중단합니다.")
+                    self._no_output_fail = True          # D: 출력 없음 실패 → 정지 때 ramp 없이 0 W
                     self._emit("target_failed", f"Forward power <= {lo:.1f}W {self.low_power_n}회 연속", reason="RF_LOW_POWER")
                     self.stop()
                     return
@@ -497,7 +610,8 @@ class RfPower:
         last = self.last_sent
         if self.state == "RAMPING_UP":
             th = self.c("RF_BLIND_RAMP_FWD_THRESHOLD_W")
-            if not self.ref_armed and self.forward_w >= th:
+            need = self._blind_consec_need()
+            if not self.ref_armed and self.forward_w >= th and (need <= 1 or self._blind_consec_n >= need):
                 self.state, self.blind_reach_ts = "BLIND_SETTLE", self._mono()
                 self._status(f"Blind ramp 완료: FWD={self.forward_w:.1f}W 도달 (임계 {th:.1f}W) → "
                              f"{int(self.c('RF_BLIND_RAMP_SETTLE_S'))}초 안정화 대기 (REF.p 감시 OFF)")
@@ -506,6 +620,10 @@ class RfPower:
             if abs(diff) <= self.c("RF_TOLERANCE_POWER"):
                 self._status(f"{self.target_power:.1f}W 도달. 파워 유지 시작")
                 self.state = "MAINTAINING"
+                # B: 목표가 Blind 임계 바로 위라 REF 감시가 안 켜진 채 도달했으면 여기서 켠다
+                if not self.ref_armed and self._flag("RF_REF_RATIO_GUARD_ENABLED") and not self.direct:
+                    self.ref_armed = True
+                    self._status(f"목표 도달 → REF.p 감시 ON (한계 {self._ref_limit()[0]:.1f}W)")
                 if self.last_sent is not None:
                     self.current_step = float(self.last_sent)
                 self._emit("target_reached")
@@ -514,7 +632,8 @@ class RfPower:
                 if self.current_step < self.target_power:
                     new = min(self.current_step + self.p("ramp_step"), self.target_power)
                 else:
-                    new = min(self.current_step + self.p("fine_up"), self.op_max())
+                    cap = self._follow_cap_w()                   # A: 요구값 상한(꺼져 있으면 None)
+                    new = min(self.current_step + self.p("fine_up"), self.op_max() if cap is None else min(self.op_max(), cap))
             else:
                 new = max(0.0, self.current_step - self.p("ramp_down"))
                 self._status(f"목표 파워 초과. Ramp-Down 시도... (step→{new:.1f}W, FWD={self.forward_w:.1f}W)")
@@ -549,6 +668,9 @@ class RfPower:
             self.maintain_count = 0
             step = self.c("RF_MAINTAIN_STEP") * (1 if err > 0 else -1)
             new = max(0.0, min(self.op_max(), float(self.current_step) + step))
+            cap = self._follow_cap_w()                           # A: 요구값 상한(꺼져 있으면 None)
+            if cap is not None:
+                new = min(new, cap)
             self.current_step = float(new)
             if last is None or abs(new - last) > 1e-6:
                 fwd, tgt = self.forward_w, self.target_power
@@ -586,6 +708,10 @@ class RfPower:
         self._status("RF 파워 ramp-down 시작")
         self.ramping_down = True
         self.rampdown_w = self.last_sent if self.last_sent is not None else float(self.current_step)
+        if self._flag("RF_RAMPDOWN_FROM_ACTUAL_ENABLED"):    # D: 실제 출력 기준(꺼져 있으면 마지막 요구값부터)
+            self.rampdown_w, why = self._rampdown_start_from_actual(float(self.rampdown_w))
+            if why:
+                self._status(why)
         self._ramp_step()
 
     cleanup = stop

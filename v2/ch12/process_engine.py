@@ -228,7 +228,11 @@ class ProcessEngine(AdjustMixin, GasStepMixin, MonitorTargetMixin, PF.PreflightM
         run = self.runs[self.run_idx] if 0 <= self.run_idx < len(self.runs) else None
         bl = run.blocks(self.blocks) if run is not None else []
         cur = (self.cur_block - run.first) if run is not None and self.cur_block is not None else len(bl)
-        return shutdown_steps(self.sc, stop_uses(bl, cur, self.sc))
+        lg: list = []                      # v1 _start_normal_shutdown: _ps_off_logged=False 뒤 생성 — 'Power Select 자동 제어 꺼짐' 한 번
+        steps = shutdown_steps(self.sc, stop_uses(bl, cur, self.sc), log=lg)
+        for src, msg in lg:
+            self.log(src, msg)
+        return steps
 
     def _next_step_message(self) -> str:
         r = self.runner
@@ -376,7 +380,7 @@ class ProcessEngine(AdjustMixin, GasStepMixin, MonitorTargetMixin, PF.PreflightM
         from v2.ch12.blocks_expand import template_blocks
         from v2.ch12.recipe import thickness_mode_of
         p = dict(params)
-        if not p.get("test_mode") and thickness_mode_of(p.get("thickness"), self.caps.thickness):
+        if not p.get("test_mode") and thickness_mode_of(p.get("use_thickness"), self.caps.thickness):   # f602691
             p["thickness_mode"] = True                     # v1: 시작 전 점검 뒤 params thickness_mode → 컨트롤러가 두께 메인
         bl, logs = template_blocks(p, self.n, self.cfg, caps=self.caps)
         self.blocks, self.rows, self.rts = bl, None, None

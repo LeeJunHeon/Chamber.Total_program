@@ -4437,9 +4437,6 @@
     "0600060011",
     "0600060018",
     "060006001e",
-    "0600060018",
-    "0600060011",
-    "0600060000",
     "0600060000",
     "0500520000"
    ],
@@ -4514,15 +4511,7 @@
     ],
     [
      "status",
-     "Ramp-Down step: target=2.0W → write=5.941W"
-    ],
-    [
-     "status",
-     "Ramp-Down step: target=1.0W → write=4.287W"
-    ],
-    [
-     "status",
-     "Ramp-Down step: target=0.0W → write=0.000W"
+     "RF 출력 없음(출력 없음 실패) → ramp-down 없이 0 W 확인 후 SET OFF (요구값 3.0W)"
     ],
     [
      "status",
@@ -4542,9 +4531,6 @@
     ]
    ],
    "sleeps": [
-    1.0,
-    1.0,
-    1.0,
     1.0,
     1.0,
     1.0,
@@ -5214,6 +5200,8 @@
     "0600060011",
     "0600060018",
     "060006001e",
+    "0600060025",
+    "060006001e",
     "0600060018",
     "0600060011",
     "0600060000",
@@ -5243,23 +5231,7 @@
     ],
     [
      "status",
-     "Blind ramp 완료: FWD=70.2W 도달 (임계 70.0W) → 60초 안정화 대기 (REF.p 감시 OFF)"
-    ],
-    [
-     "display",
-     null
-    ],
-    [
-     "display",
-     null
-    ],
-    [
-     "status",
-     "REF.p(0.4W) ≤ 1.0W → 안정화 대기 조기 종료 (2.0s 경과). REF.p 감시 ON → ramp-up 재개"
-    ],
-    [
-     "display",
-     null
+     "Blind 임계 도달 1/3회: FWD=70.2W (임계 70.0W) — 연속 3회 뒤 안정화 대기"
     ],
     [
      "status",
@@ -5271,7 +5243,35 @@
     ],
     [
      "status",
+     "Blind 임계 도달 2/3회: FWD=71.7W (임계 70.0W) — 연속 3회 뒤 안정화 대기"
+    ],
+    [
+     "status",
      "Ramp-Up... 목표스텝:3.0W, 현재:71.7W"
+    ],
+    [
+     "display",
+     null
+    ],
+    [
+     "status",
+     "Blind ramp 완료: FWD=70.2W 도달 (임계 70.0W) → 60초 안정화 대기 (REF.p 감시 OFF)"
+    ],
+    [
+     "display",
+     null
+    ],
+    [
+     "status",
+     "REF.p(0.4W) ≤ 1.0W → 안정화 대기 조기 종료 (1.0s 경과). REF.p 감시 ON → ramp-up 재개"
+    ],
+    [
+     "display",
+     null
+    ],
+    [
+     "status",
+     "Ramp-Up... 목표스텝:4.0W, 현재:71.7W"
     ],
     [
      "display",
@@ -5300,6 +5300,10 @@
     [
      "status",
      "RF 파워 ramp-down 시작"
+    ],
+    [
+     "status",
+     "Ramp-Down step: target=3.0W → write=7.596W"
     ],
     [
      "status",

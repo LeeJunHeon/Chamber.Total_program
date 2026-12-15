@@ -70,8 +70,11 @@ def test_stop_sequence_is_v1_shutdown_order_and_fixed():
                  guns={"G1": True, "G2": True, "G3": True}) if hasattr(PST, "Uses") else None
     full = PST.shutdown_steps(sc, u, force_all=True)
     acts = [s.action for s in full]
-    order = ["PLC_CMD", "DC_POWER_STOP", "DC2_POWER_STOP", "RF_POWER_STOP", "DC_PULSE_STOP", "RF_PULSE_STOP"]
-    assert acts[:6] == order and acts[-1] == "PLC_CMD" and full[-1].message == "메인 밸브 닫기"
+    # v1 main 13640f5 — RF 연속(1 W/s 하강)은 파워 끄기 중 가장 나중(RF Pulse·CH2 Power Select OFF 뒤, 가스 Flow Off 바로 앞)
+    order = ["PLC_CMD", "DC_POWER_STOP", "DC2_POWER_STOP", "DC_PULSE_STOP", "RF_PULSE_STOP", "PLC_CMD", "RF_POWER_STOP",
+             "MFC_CMD"]
+    assert acts[:8] == order and acts[-1] == "PLC_CMD" and full[-1].message == "메인 밸브 닫기"
+    assert full[5].message == "Power Select OFF (SW_POWER_SELECT)" and full[7].message == "Ch1(AR) Flow Off"
     skipped = PST.shutdown_steps(sc, u, force_all=True, skip=tuple(p[0] for p in PST.SHUTDOWN_PARTS))
     msgs = [s.message for s in skipped]
     for keep in ("DC1 Power Off", "DC2 Power Off", "RF Power Off", "DC Pulse Off", "RF Pulse Off",

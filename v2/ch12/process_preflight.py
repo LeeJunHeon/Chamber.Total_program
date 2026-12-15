@@ -344,7 +344,19 @@ class PreflightMixin:
                 self.log("MAIN", f"[CH{self.n}] {label} 체크 실패 ({why}) → 공정 시작 차단")
                 self.emit("chat", f"{label} 체크 실패: {why} → 공정 시작 차단 (공정: {note})", "E301", level="error")
                 return self._start_fail(f"{label.lower().replace(' ', ' ')} check failed: {why}", code)
+        # use_thickness=T 인데 이 채널이 두께 모니터를 쓰지 않으면 조용히 시간으로 바꾸지 않고 거절(E849, v1 main f602691)
+        from v2.ch12.thickness import start_plan_reject
+        code, msg = start_plan_reject(self.n, params, self.thickness, bool(self.caps.thickness))
+        if code:
+            return self._thickness_reject(params, code, msg)
         thk = self.thickness is not None and self.thickness.thickness_mode(params)
+        if (not thk) and self.thickness is not None and self.thickness.supported:
+            try:
+                if float(params.get("thickness") or 0) > 0:
+                    self.log("THICKNESS", f"use_thickness=F → 두께 모니터로 끝내지 않고 시간(process_time "
+                                          f"{float(params.get('process_time') or 0):g}분)으로 종료합니다(두께는 기록만)")
+            except (TypeError, ValueError):
+                pass
         if thk:
             code, msg = self.thickness.check_basic(params)
             if code:
@@ -425,7 +437,8 @@ class PreflightMixin:
         self._reset_after_list()
 
     def _thickness_reject(self, params, code: str, msg: str) -> bool:
-        log_txt, chat_txt = self.thickness.reject_texts(code, msg, params)
+        from v2.ch12.thickness import reject_texts
+        log_txt, chat_txt = reject_texts(self.n, code, msg, params)
         self.log("MAIN", log_txt)
         self.emit("chat", chat_txt, code, level="error")
         return self._start_fail(msg, code)

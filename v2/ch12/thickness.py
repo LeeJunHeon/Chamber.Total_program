@@ -14,7 +14,7 @@ ui/thickness_factor_dialog.py:252-304([장비에 쓰기]). 판정은 thickness_j
 
 엔진이 부를 것(콜백은 STM worker 스레드나 부른 스레드에서 온다 — 잠금 밖에서 부른다)
   supported                         : Thickness 모드를 쓸 수 있나(SUPPORTS_THICKNESS + 드라이버 붙음 — 모드·ETA 공용)
-  thickness_mode(params)            : thickness > 0 && supported
+  thickness_mode(params)            : use_thickness 켜짐 && supported(v1 main f602691)
   check_basic(params) -> (code, msg): Chuck 이동 전 점검 E840~E844(통과 ("", ""))
   apply_material(params, chuck_ok, on_done, actual_chuck=None) : Chuck 확정 뒤 재료값 쓰기 → on_done((code, msg)) E845·E846
   reject_texts(code, msg, params)   : 점검 실패 로그·챗 문구(거부 흐름 자체는 엔진 — v1 _thickness_reject)
@@ -41,13 +41,34 @@ from v2.ch12 import thickness_factors as TF
 from v2.ch12 import thickness_materials as TM
 from v2.ch12.thickness_judge import (END_ABORT, END_FALLBACK, END_LIMIT, END_THICKNESS, JudgeParams, ThicknessEndJudge,
                                      ThicknessEvent, ZeroConfirm, cfg_get, chamber_no, expected_seconds, judge_params,
-                                     max_time_s, thickness_mode_of)
+                                     max_time_s, thickness_mode_of, use_thickness_on)
 from v2.ch12.thickness_ops import ThicknessOpsMixin, _exc_text
 from v2.ch12.thickness_record import RunRecord
 
 ZERO_STEP_SLACK_S = 30.0          # controller/process_controller.py:141 — 영점 단계 한도 = 확인 최대 초 + 이 값
 GUNS = ("G1", "G2", "G3")         # runtime/chamber_runtime.py:6589
 ETA_LOG = "[ETA] Thickness 모드 — 메인 공정 종료 시각이 정해지지 않아 남은 시간을 확정하지 않습니다(remaining_s=null)"
+
+
+def reject_texts(n: int, code: str, msg: str, params: Mapping[str, Any]) -> Tuple[str, str]:
+    """(공정 로그 MAIN, 챗 장비 오류 카드 문구) — runtime/chamber_runtime.py _thickness_reject(두께 서비스가 없는 채널도 같은 글)."""
+    note = (params or {}).get("process_note") or (params or {}).get("Process_name") or "알 수 없음"
+    return (f"[CH{int(n)}] 두께 모니터 점검 실패 [{code}] {msg} → 공정 시작 차단",
+            f"두께 모니터 점검 실패: {msg} → 공정 시작 차단 (공정: {note})")
+
+
+def start_plan_reject(n: int, params: Mapping[str, Any], svc: Any, cfg_on: bool) -> Tuple[str, str]:
+    """시작 때 두께 모니터 사용 판정의 거절(v1 main f602691 chamber_runtime._thickness_start_plan) — (코드, 문구), 거절 없음 ("", "").
+    use_thickness 켜짐인데 이 채널이 두께 모니터를 쓰지 않으면(svc 없음·supported 아님) 시간으로 바꾸지 않고 E849.
+    cfg_on = 설정 SUPPORTS_THICKNESS — 꺼져 있으면 '쓰지 않는 채널', 켜져 있으면 '서비스가 시작되지 않음'."""
+    supported = svc is not None and bool(getattr(svc, "supported", False))
+    if not use_thickness_on((params or {}).get("use_thickness")) or supported:
+        return "", ""
+    if not cfg_on:
+        return "E849", (f"CH{int(n)} 은 두께 모니터를 쓰지 않는 채널입니다(settings.json SUPPORTS_THICKNESS=false) — "
+                        f"use_thickness 를 F(체크 해제)로 두면 시간으로 진행합니다")
+    return "E849", (f"CH{int(n)} 두께 모니터 서비스가 시작되지 않았습니다(프로그램 시작 때 THICKNESS 로그 확인) — "
+                    f"use_thickness 를 F(체크 해제)로 두면 시간으로 진행합니다")
 
 
 @dataclass
@@ -115,7 +136,7 @@ class ThicknessEngine(ThicknessOpsMixin):
         return d is not None and bool(getattr(d, "enabled", True)) and bool(cfg_get(self.cfg, self.n, "SUPPORTS_THICKNESS", False))
 
     def thickness_mode(self, params: Mapping[str, Any]) -> bool:
-        return thickness_mode_of((params or {}).get("thickness"), self.supported)
+        return thickness_mode_of((params or {}).get("use_thickness"), self.supported)
 
     def params(self) -> JudgeParams:
         return judge_params(self.cfg, self.n)[0]
@@ -354,9 +375,7 @@ class ThicknessEngine(ThicknessOpsMixin):
 
     def reject_texts(self, code: str, msg: str, params: Mapping[str, Any]) -> Tuple[str, str]:
         """(공정 로그 MAIN, 챗 장비 오류 카드 문구) — runtime/chamber_runtime.py:6729-6734."""
-        note = params.get("process_note") or params.get("Process_name") or "알 수 없음"
-        return (f"[CH{self.n}] 두께 모니터 점검 실패 [{code}] {msg} → 공정 시작 차단",
-                f"두께 모니터 점검 실패: {msg} → 공정 시작 차단 (공정: {note})")
+        return reject_texts(self.n, code, msg, params)
 
     # ═══════════════════════ 공정 시작·끝·기록 ═══════════════════════
     def new_run(self) -> None:

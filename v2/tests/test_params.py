@@ -110,9 +110,10 @@ def test_schema_hash_and_secrets():
 
 
 # ───────────── v1 키 담당 표 ─────────────
-def test_ownership_covers_all_542_v1_keys():
+def test_ownership_covers_all_554_v1_keys():
     # 542 = 538 + v1 main 27decba 의 ch1·ch2.MFC_FLOW_STABLE_COUNT·ch2.PROCESS_GAS_STEP_LEVELS·(code).PROCESS_GAS_STEP_LEVELS(2026-11-19)
-    assert len(facts.KEYS) == 542
+    # 554 = 542 + v1 main 3c45884 의 RF 안전장치 10개 + da1986e 의 ch2·(code).PROCESS_POWER_SELECT_AUTO_ENABLED(2026-12-15)
+    assert len(facts.KEYS) == 554
     assert set(own.V1_KEY_OWNER) == set(FACT)
     assert set(own.V1_KEY_OWNER.values()) | set(own.V1_CODE_ONLY_OWNER.values()) <= set(own.EXPECTED_FRAGMENTS)
 

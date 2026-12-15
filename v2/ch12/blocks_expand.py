@@ -265,6 +265,9 @@ def template_blocks(p: Mapping[str, Any], chamber: int, cfg: Mapping[str, Any], 
                       rfp_freq_khz=(float(kw["rfp_freq_khz"]) if kw["rfp_freq_khz"] is not None else None)
                       if info["use_rf_pulse"] else None,
                       rfp_duty=kw["rfp_duty"] if info["use_rf_pulse"] else None, rf_power=kw["rf"]))
+    _rf, _rfp = (_num(kw[k]) and kw[k] > 0 for k in ("rf", "rfp"))
+    if (_rf and not _rfp) or (_rfp and sc.chamber == 2):   # power_on_steps 와 같은 자리에서 '자동 제어 꺼짐' 로그 한 번(v1 da1986e)
+        ps.ps_auto_on(sc, log)
     if info["use_rf_pulse"]:
         ms = sc.rf_pulse_post_on_delay_ms
         out.append(_B("wait", f'Power Delay {ms / 1000.0:.0f}초', sec=ms / 1000.0))
@@ -323,7 +326,7 @@ def template_from_row(raw: Mapping[str, Any], chamber: int, cfg: Mapping[str, An
                                                                               "name": plan.disp}, "label": "", "row": row_no}])
     logs: list = []
     p = normalize_row(plan.raw, chamber, caps, ui_targets=ui_targets, log=logs)
-    if not plan.test and thickness_mode_of(p.get("thickness"), caps.thickness):
+    if not plan.test and thickness_mode_of(p.get("use_thickness"), caps.thickness):   # v1 main f602691 — use_thickness 기준
         p["thickness_mode"] = True
     try:
         blocks, tlog = template_blocks(p, chamber, cfg, caps=caps)

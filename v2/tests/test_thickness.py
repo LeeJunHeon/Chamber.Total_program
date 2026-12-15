@@ -142,7 +142,11 @@ def test_supported_requires_driver_and_flag(tmp_path):
     assert not Rig(tmp_path, driver=False).e.supported
     assert not Rig(tmp_path, cfg={"CH2_SUPPORTS_THICKNESS": False}).e.supported
     r = Rig(tmp_path)
-    assert r.e.supported and r.e.thickness_mode({"thickness": "100"}) and not r.e.thickness_mode({"thickness": ""})
+    assert r.e.supported
+    # v1 main f602691: Thickness 모드는 use_thickness=T 일 때만 — thickness 값만으로는 Time 모드(옛 레시피 열 없음 = 미사용)
+    assert r.e.thickness_mode({"use_thickness": True, "thickness": "100"})
+    assert r.e.thickness_mode({"use_thickness": "T", "thickness": "100"})
+    assert not r.e.thickness_mode({"thickness": "100"}) and not r.e.thickness_mode({"use_thickness": False, "thickness": "100"})
     r.d.enabled = False                                         # 포트 0 등으로 드라이버가 끈 채널
     assert not r.e.supported
 
