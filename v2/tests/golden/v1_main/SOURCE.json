@@ -1,0 +1,13 @@
+{
+  "_note": "v1 main 파일 사본(읽기 전용 비교 기준) — 저장소 루트의 옛 v1 사본 대신 v2 시험이 읽는다. v1 main 의 같은 경로 파일을 그대로 복사했다(내용 고치지 않음). 기준을 올리면 파일을 다시 복사하고 v1_base·sha256 을 고친다(test_v1_base).",
+  "repo": "LeeJunHeon/Chamber.Total_program",
+  "branch": "main",
+  "v1_base": "da1986ee7a605af3ee33b4ab9984ce67c0ca5cdb",
+  "files": {
+    "config/settings.json": "cf2263d3121e7367bdfe3ff2daea99e1fd10d42d6c43c27cf6e94d78aaf9452e",
+    "config/thickness_factors_ch2.json": "c12638f3b7b3a351d53f03575b81e108e1136ffe5f3b3ed650a3031daff8f433",
+    "config/thickness_materials.json": "c0aa8e1e5b2477c2a9e7f814a51fce833725e75c25802803a2791b655a2065a9",
+    "tests/data/process_sequences_golden.json": "5bca8471fae4a665c5739e1165e5aa8ee5bf7b3233875fed657a0f8ceee22799",
+    "tests/data/thickness_time_mode_golden.json": "6c721107b5b417d63ce36e7e9f17f7826336bd16b22faa7d3d28a245b5e8806c"
+  }
+}

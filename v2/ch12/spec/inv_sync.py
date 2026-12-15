@@ -400,4 +400,23 @@ ITEMS = [
          v2="v2/ch12/params/rf.py; v2/ch12/params/core.py; v2/ch12/spec/settings_v1facts.py; v2/ch12/params/ownership.py",
          test="v2/tests/test_params.py::test_ownership_covers_all_554_v1_keys; v2/tests/test_rf_power_guards.py::test_defaults_are_v1_values; "
               "v2/tests/test_power_select_auto.py::test_settings_ch2_false_changes_ch2_sequence", status="done", note=""),
+    dict(id="SYNC-586", area="sync",
+         desc="비교 기준 V1_BASE = main da1986e(plan.V1_BASE) — 골든의 v1_base·골든 도구 V1_BASE·v1 main 사본(v2/tests/golden/v1_main, "
+              "SOURCE.json sha256)이 같은 커밋. 루트 옛 v1 사본을 읽던 시험(test_process_steps_golden·test_eta·test_convert_v1_config·"
+              "test_heater_records)은 v1 main 사본을 읽는다. V1_REPO 가 있으면 그 v1 과 오류 표·설정 키(settings.json·config 선언 이름)·"
+              "Recipe_Template 머리줄·사본 파일을 비교(없으면 skip)",
+         v1="errors/error_registry.py; config/settings.json; lib/config_common.py; lib/config_ch1.py; lib/config_ch2.py; recipes/Recipe_Template.csv",
+         v2="v2/ch12/spec/plan.py; v2/tests/golden/v1_main/SOURCE.json; v2/tests/test_v1_base.py",
+         test="v2/tests/test_v1_base.py::test_goldens_v1_base_is_plan_v1_base; v2/tests/test_v1_base.py::test_golden_tools_v1_base_is_plan_v1_base; "
+              "v2/tests/test_v1_base.py::test_v1_main_copy_matches_source; v2/tests/test_v1_base.py::test_v1_repo_same_as_v2_facts; "
+              "v2/tests/test_v1_base.py::test_compare_fake_repo_detects", status="done", note=""),
+    dict(id="SYNC-587", area="sync",
+         desc="v1 main config/settings.json 변환 오류 0 — v1 main 에서 더 생긴 공통 이름 8개(DC_LOW_CURRENT_LOWP_MAX_W·DC_LOW_CURRENT_LOWP_THRESH_A·"
+              "TURBO_OFF_ALERT_S·MFC_STATE_LOG_ENABLED·MFC_STATE_LOG_INTERVAL_S·MFC_STATE_LOG_GAP_MS·MFC_STATE_LOG_TIMEOUT_MS·MFC_STATE_LOG_DIR)를 "
+              "V1_DECLARED 에 넣음, 사실표 ERRORS 에 E849·E840/E843/E844 글을 v1 main 그대로",
+         v1="config/settings.json; lib/config_common.py; errors/error_registry.py",
+         v2="v2/ch12/params/ownership.py; v2/ch12/spec/settings_v1facts.py; v2/tools/convert_v1_config.py",
+         test="v2/tests/test_v1_base.py::test_v1_main_settings_convert_without_errors; "
+              "v2/tests/test_convert_v1_config.py::test_real_v1_settings_every_key_handled; v2/tests/test_errors.py::test_registry_same_as_spec_facts",
+         status="done", note=""),
 ]

@@ -86,7 +86,7 @@ def run_case(fn: str, a: dict):
 
 def test_registry_same_as_v1_golden():
     assert [_ordered(d.to_dict()) for d in E.ERROR_REGISTRY.values()] == [_ordered(d) for d in GOLDEN["registry"]]
-    assert len(E.ERROR_REGISTRY) == 192
+    assert len(E.ERROR_REGISTRY) == 193                     # v1 main da1986e(f602691 E849 추가)
 
 
 def test_registry_same_as_spec_facts():

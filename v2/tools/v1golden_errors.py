@@ -3,7 +3,7 @@
 실행: cd <저장소 루트> && python3 v2/tools/v1golden_errors.py
 
 - v1 모듈은 importlib 로 동적으로 부른다(v2 안에서 v1 을 import 문으로 쓰지 않는다 — test_isolation).
-- registry : v1 build_registry_snapshot() 를 표 순서 그대로(list) — 192 개 코드의 title·category·client_action·severity·cause·fix·is_fallback.
+- registry : v1 build_registry_snapshot() 를 표 순서 그대로(list) — 193 개(main da1986e) 코드의 title·category·client_action·severity·cause·fix·is_fallback.
 - cases    : 함수 이름·인자(JSON 으로 다시 만들 수 있는 모양)·결과. 결과 dict 는 키 순서까지 비교한다(로봇 응답 필드 순서).
              예외 인자 모양: {"type": "AppError", "code", "detail", "meta", "cause": 예외} / {"type": "ValueError", "msg"}.
 v2 시험(test_errors.py)은 v1 을 import 하지 않고 이 골든만 읽어 v2/ch12/errors.py 가 같은 결과를 내는지 본다.

@@ -11,7 +11,7 @@ OWNERS: 조각 이름 → 그 조각이 정의(PARAMS)하거나 버려야(DROPPE
   - 장비 조각 작성자가 빠뜨린 키는 시험이 '아직 없는 키'로 출력만 한다(나중에 채운다).
 V1_CODE_ONLY_OWNER: settings.json 에도 KEYS 에도 없지만 v1 이 실제로 쓰는 채널 고정값 — 조각이 정의해야 한다
   (ch1.RFPULSE_TCP_PORT = 4007 은 lib/config_ch1.py:17 에만 있다 — common 의 4005 가 아님, inv_cfg CFG-555).
-V1_DECLARED: v1 config 모듈에 선언된 대문자 이름(lib/config_common.py 451 개 + 채널 모듈에만 있는 이름) — v1 로더(_config_loader
+V1_DECLARED: v1 config 모듈에 선언된 대문자 이름(lib/config_common.py 472 개(main da1986e) + 채널 모듈에만 있는 이름) — v1 로더(_config_loader
   _check_section 의 hasattr)가 settings.json 에서 받아 주던 이름. 채널 구역(ch1/ch2)은 config_common 이름도 받는다
   (from .config_common import *). 변환 도구는 여기에 없는 이름을 '모르는 키'로 멈춘다(v1 로더도 거부하던 키).
 
@@ -367,6 +367,10 @@ V1_DECLARED: dict = {
         "TSP_STATUS_POLL_INTERVAL_S", "TSP_TCP_HOST", "TSP_TCP_KEEPALIVE", "TSP_TCP_PORT", "TSP_TOLERATE_SHORT_RESP",
         "TSP_TOTAL_TIMEOUT_MARGIN_S", "TSP_UI_DEFAULT_CYCLES", "TSP_UI_DEFAULT_TARGET", "TSP_VERIFY_WITH_STATUS",
         "TSP_WRITE_TIMEOUT_S",
+        # v1 main 에서 더 생긴 이름(값·담당은 이미 OWNERS·params 에 있음 — 2026-12-15 da1986e 기준으로 맞춤):
+        # DC 저전류 저파워 기준 2fc00c4, 터보 꺼짐 알림 a6e8d46, MFC 상태 기록 3112ea5
+        "DC_LOW_CURRENT_LOWP_MAX_W", "DC_LOW_CURRENT_LOWP_THRESH_A", "TURBO_OFF_ALERT_S",
+        "MFC_STATE_LOG_ENABLED", "MFC_STATE_LOG_INTERVAL_S", "MFC_STATE_LOG_GAP_MS", "MFC_STATE_LOG_TIMEOUT_MS", "MFC_STATE_LOG_DIR",
     ),
     "ch1": (
         "CH_ID", "CH_NAME", "IG_TCP_PORT", "PROCESS_GUN_SHUTTERS", "PROCESS_PRESSURE_CONTROL_SP_INDEX",

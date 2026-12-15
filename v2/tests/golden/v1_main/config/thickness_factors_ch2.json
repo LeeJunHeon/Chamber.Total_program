@@ -1,0 +1,31 @@
+{
+  "version": 2,
+  "tooling": {
+    "up": {
+      "G1": null,
+      "G2": null,
+      "G3": null
+    },
+    "mid": {
+      "G1": null,
+      "G2": null,
+      "G3": null
+    },
+    "down": {
+      "G1": null,
+      "G2": null,
+      "G3": null
+    }
+  },
+  "material": {
+    "G1": {
+      "material": ""
+    },
+    "G2": {
+      "material": ""
+    },
+    "G3": {
+      "material": ""
+    }
+  }
+}

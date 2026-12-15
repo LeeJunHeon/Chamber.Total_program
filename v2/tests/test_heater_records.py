@@ -20,7 +20,8 @@ from v2.ch12.recipe import normalize_row
 from v2.ch12.recipe_check import check_norm_params
 from v2.tests import proc_rig as R
 
-ROOT = Path(__file__).resolve().parents[2]
+# v1 기준 = main da1986e 의 config 사본(v2/tests/golden/v1_main) — 저장소 루트의 옛 v1 사본은 읽지 않는다
+ROOT = Path(__file__).resolve().parent / "golden" / "v1_main"
 
 
 # ───────────────────────── HEAT-083 ─────────────────────────

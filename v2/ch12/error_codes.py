@@ -1,6 +1,6 @@
 """v1 오류 코드 표(errors/error_registry.py ERROR_REGISTRY) — 코드·title·category·client_action·severity·cause·fix·is_fallback 그대로.
 
-- 순서도 v1 표 그대로(dict 순서 = v1 list_error_codes 순서). 192 개.
+- 순서도 v1 표 그대로(dict 순서 = v1 list_error_codes 순서). 193 개(main da1986e).
 - 이 표는 v1 에서 기계적으로 옮긴 데이터다. 문구를 고치지 않는다 — 로봇에 나가는 message(=title)·guide(=fix)·detail(기본 cause)이
   v1 과 같아야 한다(시험 v2/tests/test_errors.py — v1 을 실제로 돌려 만든 골든 v2/tests/golden/errors.json 과 비교).
 - 근거: v2/ch12/spec/settings_v1facts.py ERRORS(코드마다 errors/error_registry.py:줄).

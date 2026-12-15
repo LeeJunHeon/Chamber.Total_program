@@ -1,4 +1,4 @@
-"""v1 설정 변환 도구 시험(v2/tools/convert_v1_config.py) — 실제 v1 config/settings.json 전부 처리, 모르는 키 거부,
+"""v1 설정 변환 도구 시험(v2/tools/convert_v1_config.py) — 실제 v1 main config/settings.json 전부 처리, 모르는 키 거부,
 v1 과 같은 형식 규칙(bool·숫자 섞임 거부), 채널 값은 CH1_/CH2_ 로만(공통 값 복사 없음), 두께 json → v2 데이터 파일.
 
 v1 파일은 읽기만 한다. 장비 조각이 아직 정의하지 않은 키는 '보류'로 출력만(-s).
@@ -13,7 +13,8 @@ from v2.ch12.params import ownership as own
 from v2.common.config_store import ConfigStore
 from v2.tools import convert_v1_config as C
 
-ROOT = Path(__file__).resolve().parents[2]
+# v1 기준 = main da1986e(plan.V1_BASE) 의 config 사본 — 저장소 루트의 옛 v1 사본은 읽지 않는다(v2/tests/golden/v1_main/SOURCE.json)
+ROOT = Path(__file__).resolve().parent / "golden" / "v1_main"
 V1_SETTINGS = ROOT / "config" / "settings.json"
 
 

@@ -32,10 +32,10 @@ def test_constants_and_counts_same_as_v1():
                                                                                       "RETRY_LATER")
     assert (E.SEV_WARN, E.SEV_ERROR, E.SEV_FATAL) == ("WARN", "ERROR", "FATAL")
     defs = list(E.iter_error_definitions())
-    assert len(defs) == 192
-    assert collections.Counter(d.client_action for d in defs) == {"STOP": 142, "RETRY": 38, "IGNORE": 11, "RETRY_LATER": 1}
+    assert len(defs) == 193                                   # v1 main da1986e(f602691 E849 추가)
+    assert collections.Counter(d.client_action for d in defs) == {"STOP": 143, "RETRY": 38, "IGNORE": 11, "RETRY_LATER": 1}
     assert [d.code for d in defs if d.client_action == "RETRY_LATER"] == ["E700"]
-    assert collections.Counter(d.severity for d in defs) == {"ERROR": 137, "WARN": 50, "FATAL": 5}
+    assert collections.Counter(d.severity for d in defs) == {"ERROR": 138, "WARN": 50, "FATAL": 5}
     assert [d.code for d in defs if d.is_fallback] == ["E110", "E999"]           # fallback 은 둘뿐(ERR-019)
 
 
@@ -49,7 +49,7 @@ def test_registry_order_and_keys():
 
 
 def test_golden_covers_every_inventory_code():
-    """inv_err 의 오류 코드 항목(192)마다 골든에 정의와 payload 경우가 있다 — 그 시험 id 가 inv_err test 칸이다."""
+    """inv_err 의 오류 코드 항목(193)마다 골든에 정의와 payload 경우가 있다 — 그 시험 id 가 inv_err test 칸이다."""
     assert set(CODE_ITEMS) == set(E.ERROR_REGISTRY)
     for code, it in CODE_ITEMS.items():
         d = E.ERROR_REGISTRY[code]

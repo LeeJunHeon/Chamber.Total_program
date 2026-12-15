@@ -150,6 +150,10 @@ V1_BASE_20261109 = "3992a5879d079a7fc4fbc2c7b2ce5909a75d11d4"
 V1_BASE_20261113 = "8603d5baed48ecf135192fd1d837338439cbdc64"
 # 2026-11-19 — main 에 더 생긴 2커밋(requirements acf3d96·가스 도달 판정 3회 연속·O2 단계 설정 27decba)까지 반영
 V1_BASE_20261119 = "27decba2ca5db784d7d73730664e48ab226cd369"
+# 2026-12-15 — main 에 더 생긴 5커밋(건 3개·RF 연속 먼저 fb7069b, RF 연속 나중 끄기 13640f5, use_thickness f602691,
+# RF 연속 보호 3c45884, Power Select 자동 on/off da1986e)까지 반영. 골든(v1_base)·v1 main 사본(v2/tests/golden/v1_main)의 기준
+V1_BASE_20261215 = "da1986ee7a605af3ee33b4ab9984ce67c0ca5cdb"
+V1_BASE = V1_BASE_20261215          # 지금 비교 기준(test_v1_base 가 골든·도구·사본과 같은지 본다)
 
 # v2 모듈 배치(계획 — 전수 목록의 v2 담당 칸이 이 이름을 쓴다)
 MODULES = {
