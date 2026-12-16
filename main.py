@@ -4,6 +4,19 @@ from __future__ import annotations
 
 import sys
 import os
+
+# ✅ 파일 선택 헬퍼 모드 — 메인 프로그램이 파일 창을 띄울 때 같은 실행 파일을 "--pick-file" 로 한 번 더 실행한다
+#    (util/file_pick.py, 2026-12-16 16:09 메인 루프 32초 정지 → 히터 워치독 트립 대책).
+#    아래의 무거운 import·설정 로드·로그 파일 생성·장비/서버(50070)/카메라 초기화보다 먼저 분기해야 한다.
+#    QApplication 하나와 파일 창만 띄우고, 결과 파일을 쓴 뒤 정리 단계 없이 바로 끝낸다(결과는 이미 기록됨).
+if "--pick-file" in sys.argv[1:]:
+    if not getattr(sys, "frozen", False):
+        _pf_dir = os.path.dirname(os.path.abspath(__file__))
+        if _pf_dir not in sys.path:
+            sys.path.insert(0, _pf_dir)
+    from util.file_pick import run_pick_file_mode, hard_exit
+    hard_exit(run_pick_file_mode(sys.argv[1:]))
+
 import asyncio
 import re
 import atexit
@@ -1063,9 +1076,9 @@ class MainWindow(QWidget):
                                    "G:/공유 드라이브/VanaM_Sputter/Process_log"))
             arc_thresh  = getattr(_cfgc, "GDRIVE_ARC_ALERT_THRESH", 5)
             refp_warn   = getattr(_cfgc, "GDRIVE_REF_P_WARN_W", 20.0)
-            loop = asyncio.get_running_loop()
-            await loop.run_in_executor(
-                None,
+            # G: 쓰기 — NAS 전용 실행기(포화면 예전처럼 기본 실행기로; 행을 버리지 않는다)
+            from util import nas_io
+            await nas_io.run_nas_or_default(
                 lambda: save_pc_only(ch, pc_params, log_dir, arc_thresh, refp_warn),
             )
         except Exception as e:
@@ -1420,6 +1433,11 @@ class MainWindow(QWidget):
 
         self._broadcast_log("WARN/EXIT", "앱 종료 정리 시작")
 
+        # 0) 떠 있는 파일 선택 헬퍼 프로세스 정리(util/file_pick.py)
+        with contextlib.suppress(Exception):
+            from util.file_pick import shutdown_file_pickers
+            shutdown_file_pickers()
+
         # 1) 시작/적용 task 먼저 정리
         for attr in ("_boot_plc_task", "_host_task"):
             t = getattr(self, attr, None)
@@ -1687,22 +1705,43 @@ class MainWindow(QWidget):
     def _presputter_settings(self) -> QSettings:
         return QSettings(self.PRESPUTTER_SETTINGS_ORG, self.PRESPUTTER_SETTINGS_APP)
 
-    def _update_presputter_recipe_cache(self, ch: int, path: str) -> None:
-        """★ os.path.exists()를 호출하는 유일한 지점.
-        NAS(SMB) 경로 stat이 Qt 메인 스레드를 블로킹할 수 있으므로,
-        부팅 1회와 사용자가 경로를 새로 고른 직후에만 호출한다."""
+    def _update_presputter_recipe_cache(self, ch: int, path: str, *, log_missing: bool = False) -> None:
+        """레시피 표시 캐시 갱신. 파일 존재 확인은 NAS 전용 실행기(util/nas_io.py)에서 비동기로 한다.
+        ★ 예전에는 여기서 os.path.exists() 를 메인 스레드에서 불렀다 — NAS(SMB)가 응답하지 않으면 부팅·레시피 선택
+          직후 메인 루프가 네트워크 타임아웃만큼 멈춘다(12/16 대책). 확인 전에는 파일명만 표시하고, 확인 결과가
+          '없음'(응답 없음 포함 — 예전 exists() 도 False 였다)이면 '(파일 없음)' 을 붙인다."""
         if not hasattr(self, "_presputter_recipe_cache"):
             self._presputter_recipe_cache = {}
         if not path:
             self._presputter_recipe_cache[int(ch)] = ("", "UI 현재값 사용")
             return
         name = os.path.basename(path)
-        exists = False
+        self._presputter_recipe_cache[int(ch)] = (path, name)
+        self._spawn_detached(self._check_presputter_recipe_exists(int(ch), path, log_missing),
+                             name=f"PreSputter.RecipeExists.CH{int(ch)}")
+
+    async def _check_presputter_recipe_exists(self, ch: int, path: str, log_missing: bool) -> None:
+        from util import nas_io
+        exists, unknown = False, ""
+        try:
+            exists = bool(await nas_io.run_nas(os.path.exists, path, timeout=10.0))
+        except TimeoutError as e:   # 10초 초과·NasBusyError — '없음' 이 아니라 '확인 못함'
+            unknown = str(e) or "10초 응답 없음"
+        except Exception as e:
+            unknown = repr(e)
+        cache = getattr(self, "_presputter_recipe_cache", None) or {}
+        if (cache.get(int(ch)) or ("",))[0] != path:
+            return  # 그사이 다른 레시피로 바뀜
+        if unknown:
+            cache[int(ch)] = (path, f"{os.path.basename(path)} (확인 실패)")
+            self._broadcast_log("Auto", f"PreSputter 레시피 파일 확인 실패(NAS 응답 없음 — 실행 때 다시 읽음): "
+                                        f"{path} ({unknown})")
+        elif not exists:
+            cache[int(ch)] = (path, f"{os.path.basename(path)} (파일 없음)")
+            if log_missing:
+                self._broadcast_log("Auto", f"PreSputter 레시피 파일 없음: {path}")
         with contextlib.suppress(Exception):
-            exists = os.path.exists(path)
-        self._presputter_recipe_cache[int(ch)] = (
-            path, name if exists else f"{name} (파일 없음)"
-        )
+            self._refresh_presputter_ui()
 
     def _presputter_recipe_display(self, ch: int, rt) -> str:
         """Recipe edit에 표시할 문자열(캐시 조회만 — 파일 접근 없음)."""
@@ -1748,9 +1787,8 @@ class MainWindow(QWidget):
                     continue
                 # ★ 파일이 없어도 경로는 유지(표시에 '(파일 없음)' 접미사)
                 rt.set_recipe_path(path)
-                self._update_presputter_recipe_cache(ch_no, path)   # exists() 1회
-                if "(파일 없음)" in self._presputter_recipe_cache[ch_no][1]:
-                    self._broadcast_log("Auto", f"PreSputter 레시피 파일 없음: {path}")
+                # 존재 확인은 NasIO 에서 비동기 — 없으면 그때 '(파일 없음)' 표시와 같은 로그
+                self._update_presputter_recipe_cache(ch_no, path, log_missing=True)
 
     def _save_presputter_recipe_path(self, ch: int, path: str) -> None:
         with contextlib.suppress(Exception):
@@ -1790,20 +1828,21 @@ class MainWindow(QWidget):
         task.add_done_callback(_done)
 
     async def _pick_presputter_recipe(self, ch: int, rt) -> None:
-        """레시피 파일 선택(공용 비동기 다이얼로그 util/file_pick.py — 네이티브 우회·드래그 앤 드롭 끔·ReadOnly)."""
+        """레시피 파일 선택(공용 util/file_pick.py — 기본 별도 프로세스 창, 네이티브 우회·드래그 앤 드롭 끔·ReadOnly)."""
         cur = getattr(rt, "recipe_path", None) or ""
         start_dir = os.path.dirname(cur) if cur else ""
 
         path = await pick_open_file(
             self, f"CH{ch} Pre-Sputter 레시피 선택", start_dir,
             "Recipe Files (*.csv *.xlsx);;CSV Files (*.csv);;Excel Files (*.xlsx);;All Files (*.*)",
+            log=lambda m: self._broadcast_log("Auto", f"PreSputter CH{ch}: {m}"),
         )
 
         if not path:
-            return  # ★ 취소 = 변경 없음
+            return  # ★ 취소 = 변경 없음 (None = 같은 창이 이미 떠 있음 — 역시 변경 없음)
 
         rt.set_recipe_path(path)
-        self._update_presputter_recipe_cache(ch, path)   # exists() 1회
+        self._update_presputter_recipe_cache(ch, path)   # 존재 확인은 NasIO 비동기
         self._save_presputter_recipe_path(ch, path)
         self._broadcast_log("Auto", f"PreSputter CH{ch} 레시피 지정: {path}")
         self._refresh_presputter_ui()
@@ -2171,6 +2210,38 @@ def main() -> int:
             app.aboutToQuit.connect(stop_self_watch)
     except Exception:
         pass
+
+    # ✅ 메인 루프 멈춤 감지기(util/loop_stall_watch.py) — 2026-12-16 16:09 메인 루프 32초 정지(히터 워치독 트립) 재발 시
+    #    멈춘 순간의 메인 스레드 스택을 LOG_ROOT_DIR\CH1&2_Server\loop_stall_YYYYMMDD.log 에 남긴다.
+    #    루프가 다시 돌면 "메인 루프 N.N초 멈춤 (스택: 파일명)" 1줄을 서버 로그와 공정 로그 흐름에 남긴다.
+    try:
+        from util.loop_stall_watch import start_loop_stall_watch, stop_loop_stall_watch
+
+        def _stall_log(msg: str) -> None:
+            with contextlib.suppress(Exception):
+                _logger.warning("[LOOP] %s", msg)      # 화면 쪽이 실패해도 앱 로그에는 남는다
+            with contextlib.suppress(Exception):
+                sp = getattr(w, "server_page", None)
+                if sp is not None and hasattr(sp, "append_log"):
+                    sp.append_log("LOOP", f"WARN {msg}")
+            with contextlib.suppress(Exception):
+                w._system_log_append("WARN/LOOP", msg)
+            for _rt in (getattr(w, "ch1", None), getattr(w, "ch2", None), getattr(w, "pc", None)):
+                with contextlib.suppress(Exception):
+                    if _rt is not None:
+                        _rt.append_log("WARN/LOOP", msg)   # CH1·CH2·PC 공정 로그 흐름
+
+        start_loop_stall_watch(loop, log=_stall_log)
+        with contextlib.suppress(Exception):
+            app.aboutToQuit.connect(stop_loop_stall_watch)
+    except Exception as e:
+        with contextlib.suppress(Exception):
+            _logger.warning("메인 루프 멈춤 감지 설정 실패: %r", e)
+
+    # ✅ 종료 시 떠 있는 파일 선택 헬퍼 프로세스 정리(closeEvent 를 안 타고 끝나는 경우 대비 — atexit 에도 등록돼 있음)
+    with contextlib.suppress(Exception):
+        from util.file_pick import shutdown_file_pickers
+        app.aboutToQuit.connect(shutdown_file_pickers)
 
     try:
         with loop:

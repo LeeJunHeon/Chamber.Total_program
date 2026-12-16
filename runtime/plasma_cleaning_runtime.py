@@ -20,6 +20,8 @@ except Exception:
 
 from util.timed_popup import attach_autoclose
 from util.file_pick import pick_open_file  # 공용 비동기 파일 열기(드래그 앤 드롭 끔·ReadOnly·삭제 경로 1개)
+from util import file_pick as _file_pick  # 실행 시점 설정 확인용(process_mode_enabled)
+from util import nas_io  # NAS 전용 실행기(PLC I/O 기본 실행기와 분리, 포화 시 즉시 실패)
 
 # 장비/컨트롤러
 from device.mfc import AsyncMFC, mfc_resource_key
@@ -1645,9 +1647,11 @@ class PlasmaCleaningRuntime:
                     _pc_params = self._build_pc_params_dict(p)
                     _ch        = int(ch)                     # 시작 때 채널(종료 직후 다른 요청이 선택 채널을 바꿔도)
                     _dir       = self._gdrive_log_dir or _gl._DEFAULT_GDRIVE_DIR
-                    asyncio.get_event_loop().run_in_executor(
-                        None, _partial(_gl.save_pc_only, _ch, _pc_params, _dir)
+                    # G: 쓰기 — NAS 전용 실행기(포화면 예전처럼 기본 실행기로; 행을 버리지 않는다). 기다리지 않음(예전과 같음)
+                    _t = asyncio.get_event_loop().create_task(
+                        nas_io.run_nas_or_default(_partial(_gl.save_pc_only, _ch, _pc_params, _dir))
                     )
+                    _t.add_done_callback(lambda t: t.cancelled() or t.exception())
 
             # ✅ [D-2] main.py 연동 콜백 (pending_log 정리용)
             with contextlib.suppress(Exception):
@@ -3100,6 +3104,22 @@ class PlasmaCleaningRuntime:
             self.append_log("File", f"CSV 읽기 실패: {e!r}")
         return None
 
+    def _reject_recipe_pick_if_busy(self, file_path: str) -> bool:
+        """PC 실행 중(_running)이거나 호스트 시작 프리플라이트 대기 중이면 고른 레시피를 적용하지 않고 True."""
+        busy = bool(getattr(self, "_running", False))
+        if not busy:
+            try:
+                fut = getattr(self, "_host_start_future", None)
+                busy = fut is not None and not fut.done()
+            except Exception:
+                busy = True                         # 판정 실패는 보수적으로 '진행 중'
+        if busy:
+            msg = f"Plasma Cleaning 진행 중이라 고른 레시피를 적용하지 않습니다: {file_path}"
+            self.append_log("File", msg)
+            with contextlib.suppress(Exception):
+                self._post_warning("레시피 적용 안 함", msg)
+        return busy
+
     async def _handle_process_list_clicked_async(self) -> None:
         """PC_processList_button → 파일 선택 → 첫 행으로 UI 세팅(단발)."""
         start_dir = (
@@ -3107,17 +3127,13 @@ class PlasmaCleaningRuntime:
             or str(getattr(getattr(self, "_cfg_mod", cfgc), "PROCESS_LIST_START_DIR", r"\\VanaM_NAS\VanaM_toShare"))
         )
 
-        loop = asyncio.get_running_loop()
-
         try:
-            if start_dir:
-                # ✅ NAS exists 체크도 executor + 짧은 timeout
+            # 별도 프로세스 창(기본)이면 시작 폴더 확인은 헬퍼가 한다 — 메인은 문자열만 넘긴다(12/16 대책).
+            # 예전 방식(FILE_PICKER_PROCESS_ENABLED=false)일 때만 여기서 확인(NAS 전용 실행기 + 짧은 timeout).
+            if start_dir and not _file_pick.process_mode_enabled():
                 try:
-                    exists_ok = await asyncio.wait_for(
-                        loop.run_in_executor(None, lambda: Path(start_dir).exists()),
-                        timeout=3.0
-                    )
-                except asyncio.TimeoutError:
+                    exists_ok = await nas_io.run_nas(lambda: Path(start_dir).exists(), timeout=3.0)
+                except asyncio.TimeoutError:   # NasBusyError 포함
                     exists_ok = False
                 
                 if not exists_ok:
@@ -3132,6 +3148,9 @@ class PlasmaCleaningRuntime:
             name_filter="CSV Files (*.csv);;All Files (*)"
         )
 
+        if file_path is None:
+            return  # 같은 창이 이미 떠 있음(util/file_pick.py 가 로그를 남김) — 아무것도 하지 않는다
+
         if file_path:
             with contextlib.suppress(Exception):
                 self._last_process_list_dir = str(Path(file_path).parent)
@@ -3140,12 +3159,16 @@ class PlasmaCleaningRuntime:
             self.append_log("File", "파일 선택 취소")
             return
 
-        # ✅ NAS CSV read를 executor로
+        # 창이 떠 있는 사이 로봇 등이 PC 를 시작했으면 화면·선택 채널을 덮어쓰지 않는다
+        if self._reject_recipe_pick_if_busy(file_path):
+            return
+
+        # ✅ NAS CSV read를 NAS 전용 실행기(util/nas_io.py)로
         try:
-            row = await asyncio.wait_for(
-                loop.run_in_executor(None, self._read_first_row_from_csv, file_path),
-                timeout=30.0
-            )
+            row = await nas_io.run_nas(self._read_first_row_from_csv, file_path, timeout=30.0)
+        except nas_io.NasBusyError as e:
+            self.append_log("File", f"CSV 로드 실패 — {e}: {file_path}")
+            return
         except asyncio.TimeoutError:
             self.append_log("File", f"CSV 로드 30초 timeout (NAS 응답 지연): {file_path}")
             return
@@ -3157,6 +3180,9 @@ class PlasmaCleaningRuntime:
             self._post_warning("CSV 오류", "데이터 행이 없습니다.")
             return
 
+        if self._reject_recipe_pick_if_busy(file_path):   # 읽는 동안 시작됐을 수도 있다
+            return
+
         self._loaded_recipe_row = dict(row)
         self._apply_recipe_row_to_ui(row)
         self.append_log("File", f"CSV 로드 완료: {file_path}\n→ UI에 값 세팅")
@@ -3166,9 +3192,10 @@ class PlasmaCleaningRuntime:
         if not self._has_ui():
             return ""
 
-        # ✅ 공용 비동기 파일 다이얼로그(util/file_pick.py) — 챔버 런타임과 같은 함수.
-        #    네이티브 우회·WindowModal 은 그대로, 드래그 앤 드롭 끔·ReadOnly·삭제 경로 1개 — 10/12 크래시 대책
-        return await pick_open_file(self._parent_widget() or None, caption, start_dir, name_filter)
+        # ✅ 공용 파일 열기(util/file_pick.py) — 챔버 런타임과 같은 함수. 기본은 별도 프로세스 창(12/16 대책),
+        #    설정 false 면 예전 메인 프로세스 내 비동기 창. 같은 창이 이미 떠 있으면 None.
+        return await pick_open_file(self._parent_widget() or None, caption, start_dir, name_filter,
+                                    log=lambda m: self.append_log("File", m))
     
     def reload_runtime_cfg(self) -> None:
         """
@@ -3246,10 +3273,8 @@ class PlasmaCleaningRuntime:
                     return self._read_first_row_from_csv(path), _rows
 
                 try:
-                    row, _n_rows = await asyncio.wait_for(
-                        loop.run_in_executor(None, _load_csv_sync, s),
-                        timeout=30.0
-                    )
+                    # NAS 전용 실행기(util/nas_io.py). 모두 막혀 있으면 즉시 NasBusyError(TimeoutError 하위) → 같은 E227
+                    row, _n_rows = await nas_io.run_nas(_load_csv_sync, s, timeout=30.0)
                 except asyncio.TimeoutError:
                     raise CodedRuntimeError(f"CSV 로드 30초 timeout (NAS 응답 지연): {s}", "E227")
                 except RuntimeError:

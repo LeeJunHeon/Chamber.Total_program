@@ -325,6 +325,12 @@
     "SELFWATCH_USER_OBJ_MAX": 5000,        // USER 오브젝트 수 임계
     "SELFWATCH_DUMP_COOLDOWN_S": 600.0,    // 같은 임계 위반 덤프 쿨다운 (초)
     "SELFWATCH_TRACEMALLOC": false,        // 원인 추적이 꼭 필요할 때만 true (CPU 수 배·메모리 수십~백 MB 오버헤드)
+    // ── 메인 루프 보호 (2026-12-16 메인 루프 32초 정지 → 히터 워치독 트립 대책) ──
+    "FILE_PICKER_PROCESS_ENABLED": true,   // 파일 선택 창을 별도 프로세스로 띄움 (false = 예전 방식, 문제 시 즉시 되돌림용)
+    "FILE_PICKER_TIMEOUT_S": 600.0,        // 이 시간(초) 안에 고르지 않으면 창을 닫고 취소로 처리
+    "LOOP_STALL_WATCH_ENABLED": true,      // 메인 루프 멈춤 감지 (멈춘 순간 스택 → LOG_ROOT_DIR/CH1&2_Server/loop_stall_YYYYMMDD.log)
+    "LOOP_STALL_WARN_S": 3.0,              // 이 시간(초) 이상 멈추면 기록
+    "NAS_IO_MAX_WORKERS": 4,               // NAS·G: 경로 전용 실행기 동시 작업 수 (모두 막혀 있으면 즉시 'NAS 응답 없음')
     "CAMERA_LOG_ROOT": "C:\\VanaM_Logs\\Camera_Logs",   // 카메라 사진 저장 루트(로컬)
     "CAMERA_MIN_FREE_GB": 20.0,                         // 이 값 미만이면 촬영 시작 안 함 (GB)
     "RF_READER_STATE_DIR": "C:\\VanaM_Logs\\Camera_Logs\\_state",  // 판독 매니페스트/로그

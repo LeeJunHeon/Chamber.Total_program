@@ -719,7 +719,10 @@ class HostHandlers:
                 files.sort(key=str.lower)
                 return files
 
-            files = await asyncio.wait_for(asyncio.to_thread(_scan_sync), timeout=timeout_s)
+            # NAS 전용 실행기(util/nas_io.py) — PLC I/O 가 쓰는 기본 실행기와 분리. NasIO 가 모두 막혀 있으면
+            # 즉시 NasBusyError(TimeoutError 하위) → 아래 except 에서 타임아웃과 같은 응답(E227)
+            from util import nas_io
+            files = await nas_io.run_nas(_scan_sync, timeout=timeout_s)
 
             return self._ok("OK", base_dir=str(base_dir), folder=folder, files=files, count=len(files))
 

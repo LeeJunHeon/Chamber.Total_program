@@ -26,6 +26,7 @@ except Exception:
 # 팝업 자동 닫기(5초) 유틸
 from util.timed_popup import attach_autoclose
 from util.file_pick import pick_open_file  # 공용 비동기 파일 열기(드래그 앤 드롭 끔·ReadOnly·삭제 경로 1개)
+from util import nas_io  # NAS 전용 실행기(PLC I/O 기본 실행기와 분리, 포화 시 즉시 실패)
 
 # 장비
 from device.ig import AsyncIG
@@ -609,6 +610,7 @@ class ChamberRuntime:
             ))),
             log_func=lambda msg: self.append_log("CSV", msg),
             thickness_columns=bool(self.cfg._get("SUPPORTS_THICKNESS", False)),
+            defer_fs_init=True,   # G: 폴더·머리글 확인을 기동 중 메인 스레드에서 하지 않는다(NasIO, 12/16 점검)
         )
 
         # 장치 인스턴스(각 챔버 독립)
@@ -3374,6 +3376,19 @@ class ChamberRuntime:
         except Exception:
             pass
 
+    def _reject_process_list_if_busy(self, file_path: str) -> bool:
+        """공정 중·프리플라이트·큐 진행 중(is_busy)이면 고른 레시피를 적용하지 않고 True."""
+        try:
+            busy = bool(self.is_busy)
+        except Exception:
+            busy = False
+        if busy:
+            msg = f"CH{self.ch} 공정 진행 중이라 고른 레시피를 적용하지 않습니다: {file_path}"
+            self.append_log("File", msg)
+            with contextlib.suppress(Exception):
+                self._post_warning("레시피 적용 안 함", msg)
+        return busy
+
     async def _handle_process_list_clicked_async(self) -> None:
         start_dir = (
             getattr(self, "_last_process_list_dir", "")
@@ -3386,6 +3401,9 @@ class ChamberRuntime:
             name_filter="Recipe Files (*.csv *.xlsx);;CSV Files (*.csv);;Excel Files (*.xlsx);;All Files (*)"
         )
 
+        if file_path is None:
+            return  # 같은 창이 이미 떠 있음(util/file_pick.py 가 로그를 남김) — 아무것도 하지 않는다
+
         if file_path:
             with contextlib.suppress(Exception):
                 self._last_process_list_dir = str(Path(file_path).parent)
@@ -3396,8 +3414,11 @@ class ChamberRuntime:
 
         self.append_log("File", f"선택된 파일: {file_path}")
 
-        # ✅ NAS 파일 open을 executor로 분리 (CSV / XLSX 겸용)
-        loop = asyncio.get_running_loop()
+        # 창이 떠 있는 사이 로봇 등이 공정을 시작했으면 레시피 목록을 덮어쓰지 않는다
+        if self._reject_process_list_if_busy(file_path):
+            return
+
+        # ✅ NAS 파일 open을 NAS 전용 실행기(util/nas_io.py)로 분리 (CSV / XLSX 겸용)
         def _load_csv_rows():
             rows = []
             row_nos: list[int] = []          # 각 행의 원래 행 번호(헤더=1행)
@@ -3444,10 +3465,10 @@ class ChamberRuntime:
             return rows, row_nos, blank
 
         try:
-            rows, _row_nos, _blank = await asyncio.wait_for(
-                loop.run_in_executor(None, _load_csv_rows),
-                timeout=30.0
-            )
+            rows, _row_nos, _blank = await nas_io.run_nas(_load_csv_rows, timeout=30.0)
+        except nas_io.NasBusyError as e:
+            self.append_log("File", f"CSV 로드 실패 — {e}: {file_path}")
+            return
         except asyncio.TimeoutError:
             self.append_log("File", f"CSV 로드 30초 timeout (NAS 응답 지연): {file_path}")
             return
@@ -3465,6 +3486,10 @@ class ChamberRuntime:
                 "레시피 오류",
                 f"레시피 오류 {len(_raw_errs)}건:\n" + "\n".join(f"- {e}" for e in _raw_errs),
             )
+            return
+
+        # 읽는 동안(최대 30초) 공정이 시작됐을 수도 있다 — 적용 직전에 한 번 더 확인
+        if self._reject_process_list_if_busy(file_path):
             return
 
         self.process_queue = [cast(RawParams, r) for r in rows]
@@ -8191,11 +8216,9 @@ class ChamberRuntime:
                 return rows, row_nos, blank
             
             try:
-                # NAS open + read를 thread pool에서 실행, 30초 timeout
-                rows, _row_nos, _blank = await asyncio.wait_for(
-                    loop.run_in_executor(None, _load_csv_sync, s),
-                    timeout=30.0
-                )
+                # NAS open + read를 NAS 전용 실행기(util/nas_io.py)에서 실행, 30초 timeout.
+                # NasIO 가 모두 막혀 있으면(NAS 응답 없음) 즉시 NasBusyError(TimeoutError 하위) → 아래 E227 과 같은 응답
+                rows, _row_nos, _blank = await nas_io.run_nas(_load_csv_sync, s, timeout=30.0)
             except asyncio.TimeoutError:
                 raise CodedRuntimeError(f"CSV 로드 30초 timeout (NAS 응답 지연): {s}", "E227")
             except RuntimeError:
@@ -8560,9 +8583,11 @@ class ChamberRuntime:
         if not self._has_ui():
             self.append_log("File", "headless: 파일 선택 UI 생략"); return ""
 
-        # ✅ 공용 비동기 파일 다이얼로그(util/file_pick.py): 네이티브 우회·WindowModal 은 그대로,
-        #    드래그 앤 드롭 끔·ReadOnly·삭제 경로 1개(마우스 버튼이 떨어진 뒤 deleteLater) — 10/12 크래시 대책
-        return await pick_open_file(self._parent_widget() or None, caption, start_dir, name_filter)
+        # ✅ 공용 파일 열기(util/file_pick.py): 기본은 별도 프로세스 창(메인 루프가 NAS 폴더 확인에 막히지 않음 —
+        #    12/16 대책), 설정 false 면 예전 메인 프로세스 내 비동기 창. 드래그 앤 드롭 끔·ReadOnly·비네이티브는 공통.
+        #    같은 창이 이미 떠 있으면 None.
+        return await pick_open_file(self._parent_widget() or None, caption, start_dir, name_filter,
+                                    log=lambda m: self.append_log("File", m))
 
     def _ensure_msgbox_store(self):
         if not hasattr(self, "_msg_boxes"):

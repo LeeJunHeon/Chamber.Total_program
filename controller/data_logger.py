@@ -54,6 +54,7 @@ class DataLogger(QObject):
         csv_dir: Optional[Path] = None,
         log_func: Optional[Callable[[str], None]] = None,  # ← 로그 콜백 추가
         thickness_columns: bool = False,                    # 두께 모니터 열(SUPPORTS_THICKNESS=true 채널)
+        defer_fs_init: bool = False,                        # True: G: 폴더·머리글 확인을 NasIO 에서(메인 스레드 X)
     ):
         super().__init__(parent)
         self._ch = int(ch)  # ← 추가: 폴백 경로명/파일명에 사용
@@ -74,15 +75,8 @@ class DataLogger(QObject):
         )
 
         self._csv_write_lock = threading.Lock()
-
-        # NAS 디렉터리 생성 시도 (실패해도 폴백하지 않고, 매번 기록 시마다 다시 시도)
-        try:
-            self._nas_dir.mkdir(parents=True, exist_ok=True)
-        except Exception as e:
-            if self._log_func:
-                self._log_func(
-                    f"Sputter Calib CSV NAS 폴더 생성 실패(초기화) → 기록 시마다 NAS 재시도 예정: {e!r}"
-                )
+        self._fs_init_lock = threading.Lock()
+        self._fs_init_done = False
 
         # 기본 log_file 은 항상 NAS 경로로 유지
         self.log_file = self._nas_dir / f"Ch{self._ch}_log.csv"
@@ -149,14 +143,25 @@ class DataLogger(QObject):
         if self._thk_cols:
             self.header.extend(THICKNESS_COLUMNS)
 
-        # 기존 파일이 있으면 헤더 업그레이드(있던 행 보존, 새 컬럼은 공란)
-        self._ensure_header()
-        # 업그레이드가 안 됐으면(다른 프로그램이 파일을 잡고 있는 등) 기존 머리글 순서로 기록 — 열이 어긋나지 않게
-        self._fields: List[str] = self._file_fields()
-
-        # CSV writer (NAS 본파일 + pending 파일)
+        # CSV writer (NAS 본파일 + pending 파일). 열 순서는 _init_fs() 가 실제 파일 머리글로 맞춘다.
+        self._fields: List[str] = list(self.header)
         self._nas_app = FixedCsvDictAppender(self.log_file, self._fields, encoding="utf-8-sig")
         self._pending_app: Optional[FixedCsvDictAppender] = None
+
+        # G:(구글 드라이브)·NAS 폴더 생성·머리글 업그레이드·머리글 읽기.
+        # defer_fs_init=True(장비 프로그램): NAS 전용 실행기(util/nas_io.py)에서 — 예전에는 ChamberRuntime 생성(=기동)
+        #   중 메인 스레드에서 돌아, 드라이브가 응답하지 않으면 기동이 그만큼 멈췄다(12/16 점검). 첫 기록(_write_row_sync,
+        #   작업 스레드)은 끝날 때까지 기다린 뒤 쓰므로 열 순서·업그레이드 결과는 예전과 같다.
+        if defer_fs_init:
+            try:
+                from util import nas_io
+                nas_io.submit(self._init_fs, pool=nas_io.POOL_GDRIVE)   # G: 묶음(NAS 레시피 읽기와 한도 분리)
+            except Exception:
+                # NasIO 를 쓸 수 없으면(포화 등) 데몬 스레드 1개로 — 어느 쪽이든 첫 기록 때 끝난 것을 보장한다
+                with contextlib.suppress(Exception):
+                    threading.Thread(target=self._init_fs, name=f"DataLoggerInit.CH{self._ch}", daemon=True).start()
+        else:
+            self._init_fs()
 
         # 파일은 기록할 때만 열고 쓴 뒤 바로 닫는다(_release_after_write). 시작부터 열어 두면 구글 드라이브(G:)가
         # 프로그램을 끌 때까지 이 파일을 올리지 않아 NAS·다른 PC 에 새 행이 보이지 않는다
@@ -166,6 +171,41 @@ class DataLogger(QObject):
     # ──────────────────────────────────────────────────────────────
     # 초기 헤더 정리
     # ──────────────────────────────────────────────────────────────
+    def _init_fs(self) -> None:
+        """폴더 생성 → 머리글 업그레이드 → 실제 머리글로 열 순서 결정. 한 번만 돈다(동시에 불리면 먼저 온 쪽을 기다림)."""
+        with self._fs_init_lock:
+            if self._fs_init_done:
+                return
+            ok = False
+            try:
+                # NAS 디렉터리 생성 시도 (실패해도 폴백하지 않고, 매번 기록 시마다 다시 시도)
+                try:
+                    self._nas_dir.mkdir(parents=True, exist_ok=True)
+                except Exception as e:
+                    if self._log_func:
+                        self._log_func(
+                            f"Sputter Calib CSV NAS 폴더 생성 실패(초기화) → 기록 시마다 NAS 재시도 예정: {e!r}"
+                        )
+                # 기존 파일이 있으면 헤더 업그레이드(있던 행 보존, 새 컬럼은 공란)
+                self._ensure_header()
+                # 업그레이드가 안 됐으면(다른 프로그램이 파일을 잡고 있는 등) 기존 머리글 순서로 기록 — 열이 어긋나지 않게
+                fields = self._file_fields()
+                if fields != self._fields:
+                    with self._csv_write_lock:
+                        self._fields = fields
+                        with contextlib.suppress(Exception):
+                            self._nas_app.close()
+                        self._nas_app = FixedCsvDictAppender(self.log_file, self._fields, encoding="utf-8-sig")
+                ok = True
+            except Exception as e:
+                # 실패하면 '끝남' 표시를 하지 않는다 → 다음 기록(_write_row_sync) 때 다시 시도
+                if self._log_func:
+                    with contextlib.suppress(Exception):
+                        self._log_func(f"Sputter Calib CSV 초기화(머리글 확인) 실패 → 기록 때 다시 시도: {e!r}")
+            finally:
+                if ok:
+                    self._fs_init_done = True
+
     def _dcp_off_time_text(self) -> str:
         """DC Pulse Off Time [µs] 표기.
         실측(dc_pulse_off_time_us) 우선 → 레시피 dc_pulse_off_time(숫자) → "DC" → 공란."""
@@ -639,7 +679,10 @@ class DataLogger(QObject):
             self._write_row_sync(log_data)
 
     async def _write_row_async(self, log_data: Dict[str, str]) -> None:
-        await asyncio.to_thread(self._write_row_sync, log_data)
+        # G:/NAS 쓰기 — NAS 전용 실행기(PLC I/O 가 쓰는 기본 실행기 AppIO 와 분리). 기다림 상한 없음(예전과 같음).
+        # NasIO 가 모두 막혀 있으면(즉시 NasBusyError) 이 행을 버리지 않도록 예전 경로(기본 실행기)로 쓴다.
+        from util import nas_io
+        await nas_io.run_nas_or_default(self._write_row_sync, log_data)
 
     def _flush_pending_to_nas(self, nas_file: Path, pending_file: Path) -> None:
         if not pending_file.exists():
@@ -687,6 +730,9 @@ class DataLogger(QObject):
         3) NAS가 잠겨 있으면 이번 행을 pending에 적재(유실 방지)
         4) 끝나면(성공·실패 모두) 파일을 닫는다 — 열어 두면 G: 가 올리지 않는다
         """
+        # 지연 초기화(defer_fs_init)가 아직 안 끝났으면 여기(작업 스레드)서 끝낸다 — 같은 락이라 진행 중이면 기다림
+        if not self._fs_init_done:
+            self._init_fs()
         with self._csv_write_lock, self._release_after_write():
             nas_file = self.log_file
 

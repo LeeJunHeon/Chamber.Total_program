@@ -686,6 +686,16 @@ SELFWATCH_USER_OBJ_MAX = 5000      # USER 오브젝트 수 임계
 SELFWATCH_DUMP_COOLDOWN_S = 600.0  # 같은 임계 위반 덤프 쿨다운(초)
 SELFWATCH_TRACEMALLOC = False      # 원인 추적이 꼭 필요할 때만 True (CPU 수 배·메모리 수십~백 MB 오버헤드). 나머지 감시·덤프는 없이도 동작
 
+# --- 메인 루프 보호 (2026-12-16 16:09 메인 루프 약 32초 정지 → CH2 히터 워치독 트립 대책) ---
+# 파일 선택 창을 별도 프로세스(같은 실행 파일 --pick-file)로 띄운다(util/file_pick.py). False = 예전 메인 프로세스 내 창
+FILE_PICKER_PROCESS_ENABLED = True
+FILE_PICKER_TIMEOUT_S = 600.0      # 이 시간(초) 안에 고르지 않으면 창을 닫고 취소로 처리
+# 메인 루프 멈춤 감지기(util/loop_stall_watch.py) — 멈춘 순간 메인 스레드 스택을 LOG_ROOT_DIR/CH1&2_Server/loop_stall_YYYYMMDD.log 에
+LOOP_STALL_WATCH_ENABLED = True
+LOOP_STALL_WARN_S = 3.0            # 루프 하트비트가 이 시간(초) 이상 끊기면 멈춤으로 기록
+# NAS·구글 드라이브 경로 전용 실행기(util/nas_io.py) — PLC I/O 기본 실행기(AppIO)와 분리. 모두 막혀 있으면 즉시 "NAS 응답 없음"
+NAS_IO_MAX_WORKERS = 4
+
 # --- PLC COIL CSV LOGGER ---
 PLC_COIL_LOG_INTERVAL_S = 5.0
 PLC_COIL_LOG_BLOCK_PLAN = 0     # 시작 블록 계획 (0=최소블록 ~ 3=현재와 동일한 안전값)
