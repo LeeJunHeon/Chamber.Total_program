@@ -7364,6 +7364,24 @@ class ChamberRuntime:
         self._soon(self._enqueue_ui_log, f"[{now_ui}] [CH{self.ch}:{source}] {msg}")
         _system_log_append(f"CH{self.ch}:{source}", msg)
 
+    def append_log_no_system(self, source: str, msg: str) -> None:
+        """화면 로그 + 진행 중이면 공정 로그(파일이 열렸으면 파일, 열리기 전이면 프리스타트 버퍼). SYSTEM 일자 로그에는 넣지 않는다.
+        여러 런타임에 같은 줄을 보내면서 SYSTEM 로그에는 호출부가 1번만 남길 때 쓴다(메인 루프 멈춤 1줄 로그)."""
+        now = datetime.now()
+        self._soon(self._enqueue_ui_log, f"[{now.strftime('%H:%M:%S')}] [CH{self.ch}:{source}] {msg}")
+        line_file = f"[{now.strftime('%Y-%m-%d %H:%M:%S')}] [CH{self.ch}:{source}] {msg}\n"
+        if getattr(self, "_log_file_path", None):
+            self._soon(self._log_enqueue_nowait, line_file)
+            return
+        # 시작은 했지만 공정 로그 파일이 아직 안 열린 구간(프리플라이트 등)이면 프리스타트 버퍼로 — 파일이 열릴 때
+        # 그 공정 로그에 들어간다. 대기 중(is_busy 아님)에는 넣지 않는다(다음 공정 로그로 넘어가지 않게).
+        busy = False
+        with contextlib.suppress(Exception):
+            busy = bool(self.is_busy)
+        buf = getattr(self, "_prestart_buf", None)
+        if busy and buf is not None:
+            self._soon(buf.append, line_file)
+
     def _dl_fire_and_forget(self, fn, *args, **kwargs) -> None:
         """
         DataLogger처럼 NAS/파일 I/O 가능성이 있는 동기 함수를

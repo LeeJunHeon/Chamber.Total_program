@@ -2342,7 +2342,38 @@ class PlasmaCleaningRuntime:
 
         line = f"[{datetime.now().strftime('%H:%M:%S')}] {src}: {msg}"
         # UI (루프 스레드일 때만)
-        if ui_ok and self._w_log:
+        if ui_ok:
+            self._append_ui_line(line)
+
+        # 파일
+        try:
+            self._queue_run_log_line(line)
+        except Exception:
+            # 파일 오류가 난다고 공정을 멈출 필요는 없음 — 조용히 무시
+            pass
+
+    def append_log_no_system(self, src: str, msg: str) -> None:
+        """화면 로그 + (공정 로그 파일이 열려 있으면) 공정 로그 파일. SYSTEM 일자 로그로는 보내지 않는다
+        (append_log 는 파일이 없으면 SYSTEM 으로 보낸다). 여러 런타임에 같은 줄을 보내면서 SYSTEM 에는 호출부가
+        1번만 남길 때 쓴다(메인 루프 멈춤 1줄 로그). 루프 스레드에서만 화면에 쓴다."""
+        try:
+            on = self._on_loop_thread()
+        except Exception:
+            on = None
+        if on is False:
+            with contextlib.suppress(Exception):
+                self._loop.call_soon_threadsafe(self.append_log_no_system, src, msg)
+            return
+        line = f"[{datetime.now().strftime('%H:%M:%S')}] {src}: {msg}"
+        if on is True:
+            self._append_ui_line(line)
+        if getattr(self, "_log_fp", None):
+            with contextlib.suppress(Exception):
+                self._queue_run_log_line(line)
+
+    def _append_ui_line(self, line: str) -> None:
+        """화면 로그에 한 줄(루프 스레드 전용)."""
+        if getattr(self, "_w_log", None):
             try:
                 w = self._w_log
                 sb = w.verticalScrollBar()
@@ -2379,13 +2410,6 @@ class PlasmaCleaningRuntime:
 
             except Exception:
                 pass
-
-        # 파일
-        try:
-            self._queue_run_log_line(line)
-        except Exception:
-            # 파일 오류가 난다고 공정을 멈출 필요는 없음 — 조용히 무시
-            pass
 
     def _queue_run_log_line(self, line: str) -> None:
         # ✅ 파일이 열려있을 때만 버퍼링/저장.

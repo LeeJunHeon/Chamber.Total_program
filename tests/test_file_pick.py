@@ -827,5 +827,100 @@ def test_13c_pc_busy_rejects_picked_recipe(tmp_path, monkeypatch):
     assert pc3.logs == [] and pc3.applied == []
 
 
+# ───────────────────────── 14 ─────────────────────────
+def test_14_unresponsive_start_dir_opens_quickly_with_marker(tmp_path, monkeypatch):
+    """시작 폴더 확인이 3초 안에 끝나지 않으면(NAS 무응답) 기다리지 않고 로컬 홈 폴더로 창을 띄우고 제목에
+    " — 시작 폴더 응답 없음" 을 붙인다. (예전: 확인이 끝날 때까지 수십 초 창이 안 떠서 다시 누르면 '이미 열려 있음')"""
+    import threading
+    real_isdir = os.path.isdir
+    release = threading.Event()
+
+    def _slow_isdir(p):
+        if "NO_SUCH_NAS" in str(p):
+            release.wait(30)               # 응답 없는 NAS 흉내
+            return False
+        return real_isdir(p)
+    monkeypatch.setattr(os.path, "isdir", _slow_isdir)
+    monkeypatch.setattr(fp, "START_DIR_CHECK_S", 0.5)
+    seen = {}
+    t0 = time.monotonic()
+
+    def _tick():
+        dlg = next((w for w in QApplication.topLevelWidgets()
+                    if isinstance(w, QFileDialog) and w.isVisible()), None)
+        if dlg is None:
+            return QTimer.singleShot(20, _tick)
+        seen["after"] = time.monotonic() - t0
+        seen["title"] = dlg.windowTitle()
+        seen["dir"] = dlg.directory().absolutePath()
+        dlg.reject()
+    QTimer.singleShot(20, _tick)
+    out = tmp_path / "r.json"
+    try:
+        rc = fp.run_pick_file_mode([fp.PICK_FILE_FLAG, "--caption=CH1 프로세스 리스트 파일 선택",
+                                    r"--start-dir=\\NO_SUCH_NAS_12345\share", f"--result={out}", "--timeout=30"])
+    finally:
+        release.set()
+    assert rc == 0
+    assert seen["after"] < 3.0, seen
+    assert seen["title"] == "CH1 프로세스 리스트 파일 선택 — 시작 폴더 응답 없음"
+    from PySide6.QtCore import QDir
+    assert os.path.samefile(seen["dir"], QDir.homePath())          # Qt 마지막 방문 폴더(NAS)로 가지 않는다
+    assert json.loads(out.read_text(encoding="utf-8"))["status"] == "cancel"
+
+    # 없는 폴더(바로 실패)는 홈 폴더 + " — 시작 폴더 없음"
+    seen.clear()
+    QTimer.singleShot(20, _tick)
+    rc = fp.run_pick_file_mode([fp.PICK_FILE_FLAG, "--caption=t", f"--start-dir={tmp_path / '없는폴더'}",
+                                f"--result={tmp_path / 'r1.json'}", "--timeout=30"])
+    assert rc == 0 and seen["title"] == "t — 시작 폴더 없음" and os.path.samefile(seen["dir"], QDir.homePath())
+
+    # 있는 폴더는 예전처럼 그 폴더로, 제목 표시 없음
+    tdir = _tmp_tree()
+    seen.clear()
+    QTimer.singleShot(20, _tick)
+    rc = fp.run_pick_file_mode([fp.PICK_FILE_FLAG, "--caption=t", f"--start-dir={tdir}",
+                                f"--result={tmp_path / 'r2.json'}", "--timeout=30"])
+    assert rc == 0 and seen["title"] == "t" and os.path.samefile(seen["dir"], tdir)
+
+
+def test_15_real_helper_exit_not_delayed_by_stuck_dir_check(tmp_path):
+    """실제 헬퍼 프로세스: 시작 폴더 확인 스레드가 막혀 있어도(응답 없는 주소) hard_exit 때 함께 끝나
+    종료가 늦어지지 않는다. (응답 없는 주소가 이 네트워크에서 바로 실패하면 더 빨리 끝날 뿐이다)"""
+    out = tmp_path / "r.json"
+    env = dict(os.environ, QT_QPA_PLATFORM="offscreen")
+    cmd = fp._helper_base_command() + [fp.PICK_FILE_FLAG, "--caption=t", r"--start-dir=\\192.0.2.1\x",
+                                       f"--result={out}", "--timeout=1"]
+    t0 = time.monotonic()
+    p = subprocess.run(cmd, env=env, timeout=60, capture_output=True)
+    dt = time.monotonic() - t0
+    assert p.returncode == 0, p.stderr.decode("utf-8", "replace")
+    assert json.loads(out.read_text(encoding="utf-8"))["status"] == "cancel"
+    assert dt < 12, dt                                            # 확인 3초 + 상한 1초 + 시작 — 21초 매달림을 기다리지 않음
+
+
+def test_16_killed_helper_is_reaped_no_resource_warning(fake_helper, recwarn):
+    """kill 한 헬퍼를 회수한다 — 'subprocess … is still running' ResourceWarning 없음(0aba01b -W default 경고)."""
+    import gc
+    import warnings
+    warnings.simplefilter("always", ResourceWarning)
+    procs = []
+
+    async def _main():
+        t = asyncio.ensure_future(fp.pick_open_file(None, "hang", ""))
+        await _wait_until(lambda: "hang" in fp._ACTIVE)
+        procs.append(fp._ACTIVE["hang"])
+        t.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await t
+        await _wait_until(lambda: procs[0].returncode is not None, 5.0)
+
+    _run(_main)
+    assert procs[0].returncode is not None
+    procs.clear()
+    gc.collect()
+    assert not [w for w in recwarn.list if "still running" in str(w.message)]
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))

@@ -113,10 +113,11 @@ def _dispose_when_idle(dlg: QFileDialog) -> None:
     QTimer.singleShot(0, _try_delete)
 
 
-def _new_safe_dialog(parent: Optional[QWidget], caption: str, name_filter: str) -> QFileDialog:
+def _new_safe_dialog(parent: Optional[QWidget], caption: str, name_filter: str,
+                     directory: str = "") -> QFileDialog:
     """안전 옵션을 적용한 QFileDialog 하나 — 메인 프로세스 내 방식(설정 false)과 헬퍼 프로세스가 같이 쓴다.
     비네이티브·ReadOnly·드래그 앤 드롭 끔(2026-10-12 크래시 대책)."""
-    dlg = QFileDialog(parent, caption, "", name_filter)
+    dlg = QFileDialog(parent, caption, directory, name_filter)
     dlg.setFileMode(QFileDialog.FileMode.ExistingFile)
     # 순서 중요: 비네이티브로 먼저 바꿔야 위젯·모델이 만들어져 ReadOnly 가 모델에 적용되고 뷰를 찾을 수 있다.
     dlg.setOption(QFileDialog.Option.DontUseNativeDialog, True)  # Windows 쉘/COM 우회(UI 멈춤 방지)
@@ -171,6 +172,7 @@ _DEFAULT_TIMEOUT_S = 600.0
 
 # caption → 떠 있는 헬퍼(Popen). 중복 열기 판정·종료 시 정리에 쓴다(메인 스레드에서만 만진다).
 _ACTIVE: Dict[str, "subprocess.Popen"] = {}
+_UNREAPED: set = set()     # kill 했지만 아직 종료 코드를 거두지 못한 헬퍼
 _atexit_registered = False
 
 
@@ -242,6 +244,40 @@ def _kill(proc: "subprocess.Popen") -> None:
     with contextlib.suppress(Exception):
         if proc.poll() is None:
             proc.kill()
+    _reap_later(proc)
+
+
+def _reap_later(proc: "subprocess.Popen") -> None:
+    """끝낸 헬퍼를 회수(poll 로 종료 코드 수거)한다 — 안 하면 Popen 이 GC 될 때 'subprocess … is still running'
+    ResourceWarning 이 나고 프로세스 핸들이 남는다. 루프가 돌면 0.1초 간격 poll(메인 스레드를 막지 않음, 최대 5초),
+    루프가 없으면(atexit) 최대 2초 wait."""
+    try:
+        if proc.poll() is not None:
+            return
+    except Exception:
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        loop = None
+    if loop is None:
+        with contextlib.suppress(Exception):
+            proc.wait(timeout=2)
+        return
+    _UNREAPED.add(proc)        # 회수 전까지 참조를 들고 있는다(GC 경고 방지). 루프가 먼저 끝나면 shutdown 에서 마저 회수
+    left = [50]
+
+    def _check() -> None:
+        try:
+            if proc.poll() is None and left[0] > 0:
+                left[0] -= 1
+                loop.call_later(0.1, _check)
+                return
+        except Exception:
+            pass
+        if proc.returncode is not None:
+            _UNREAPED.discard(proc)
+    loop.call_later(0.1, _check)
 
 
 def _remove_quiet(path: str) -> None:
@@ -288,6 +324,21 @@ def shutdown_file_pickers() -> None:
     for key, proc in list(_ACTIVE.items()):
         _kill(proc)
         _ACTIVE.pop(key, None)
+    # 루프가 돌고 있으면(앱 종료 정리 중 — 히터 워치독 등 장비 루프가 아직 살아 있음) 기다리지 않고 poll 만 한다.
+    # 루프가 없을 때(atexit)만 잠깐 기다린다.
+    try:
+        asyncio.get_running_loop()
+        can_wait = False
+    except RuntimeError:
+        can_wait = True
+    for proc in list(_UNREAPED):
+        try:
+            if proc.poll() is None and can_wait:
+                proc.wait(timeout=1)
+        except Exception:
+            pass
+        if proc.returncode is not None:
+            _UNREAPED.discard(proc)
 
 
 def _ensure_atexit() -> None:
@@ -417,6 +468,31 @@ def _write_result_atomic(path: str, data: dict) -> None:
     os.replace(tmp, path)
 
 
+START_DIR_CHECK_S = 3.0
+START_DIR_TIMEOUT_SUFFIX = " — 시작 폴더 응답 없음"
+START_DIR_MISSING_SUFFIX = " — 시작 폴더 없음"
+
+
+def _isdir_with_timeout(path: str, timeout_s: float) -> Optional[bool]:
+    """os.path.isdir 를 데몬 스레드에서 돌려 timeout_s 만 기다린다. True/False = 확인 결과, None = 시간 초과."""
+    import threading
+    box: Dict[str, bool] = {}
+    done = threading.Event()
+
+    def _run() -> None:
+        try:
+            box["v"] = bool(os.path.isdir(path))
+        except Exception:
+            box["v"] = False
+        finally:
+            done.set()
+
+    threading.Thread(target=_run, name="PickStartDirCheck", daemon=True).start()
+    if not done.wait(max(0.0, float(timeout_s))):
+        return None
+    return box.get("v", False)
+
+
 def hard_exit(rc: int) -> None:
     """헬퍼 종료 — 결과 파일을 쓴 뒤 정리 단계 없이 즉시 끝낸다.
     Windows 에서 os._exit(=ExitProcess)는 DLL 정리 중 Qt 파일 정보 스레드(드라이브·네트워크 드라이브 조회)를 기다려
@@ -501,17 +577,25 @@ def run_pick_file_mode(argv: List[str]) -> int:
         from PySide6.QtWidgets import QApplication
 
         app = QApplication.instance() or QApplication([sys.argv[0] if sys.argv else "pick-file"])
-        dlg = _new_safe_dialog(None, args.caption or "파일 선택", args.name_filter or "All Files (*)")
+        title = args.caption or "파일 선택"
+        # 시작 폴더 — 확인은 데몬 스레드에서 최대 START_DIR_CHECK_S(3초)만 기다린다. NAS 가 응답하지 않으면
+        # 확인 한 번이 수십 초 걸려 창이 그동안 뜨지 않고, 다시 누르면 "이미 파일 선택 창이 열려 있습니다" 만 나온다.
+        # 확인 못 하면 로컬 홈 폴더로 연다 — 빈 문자열로 두면 Qt 가 저장해 둔 마지막 방문 폴더(대개 NAS)로 가서 또 막힌다.
+        # 막힌 확인 스레드는 데몬이라 hard_exit(TerminateProcess) 때 함께 끝난다.
+        sd = args.start_dir or ""
+        directory = ""
+        if sd:
+            ok = _isdir_with_timeout(sd, START_DIR_CHECK_S)
+            if ok:
+                directory = sd
+            else:
+                from PySide6.QtCore import QDir
+                directory = QDir.homePath()
+                title += START_DIR_TIMEOUT_SUFFIX if ok is None else START_DIR_MISSING_SUFFIX
+        dlg = _new_safe_dialog(None, title, args.name_filter or "All Files (*)", directory)
         dlg.setWindowModality(Qt.WindowModality.ApplicationModal)
         # 메인 창(다른 프로세스) 뒤로 숨어 버리면 다시 찾기 어렵다 → 맨 위에 둔다
         dlg.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
-
-        # 시작 폴더 — 이 프로세스에서는 막혀도 메인 프로그램에 영향이 없다. 없으면 기본 위치.
-        sd = args.start_dir or ""
-        if sd:
-            with contextlib.suppress(Exception):
-                if os.path.isdir(sd):
-                    dlg.setDirectory(sd)
 
         # 메인 창 가운데
         dlg.resize(860, 540)

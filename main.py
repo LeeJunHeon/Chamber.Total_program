@@ -841,6 +841,24 @@ class MainWindow(QWidget):
         except Exception:
             pass
 
+    def _log_loop_stall(self, msg: str) -> None:
+        """메인 루프 멈춤 1줄(util/loop_stall_watch.py 복구 로그) — 서버 로그, SYSTEM 일자 로그 1번,
+        CH1·CH2·PC 화면 로그, 공정 중인 런타임의 공정 로그 파일. (런타임 append_log 는 공정 로그 파일이 없으면
+        SYSTEM 으로 보내 같은 줄이 SYSTEM 에 최대 4번 들어갔다 → append_log_no_system 을 쓴다)"""
+        with contextlib.suppress(Exception):
+            sp = getattr(self, "server_page", None)
+            if sp is not None and hasattr(sp, "append_log"):
+                sp.append_log("LOOP", f"WARN {msg}")
+        with contextlib.suppress(Exception):
+            self._system_log_append("WARN/LOOP", msg)
+        for rt in (getattr(self, "ch1", None), getattr(self, "ch2", None), getattr(self, "pc", None)):
+            if rt is None:
+                continue
+            with contextlib.suppress(Exception):
+                fn = getattr(rt, "append_log_no_system", None)
+                if callable(fn):
+                    fn("WARN/LOOP", msg)
+
     def _log_global(self, source: str, msg: str) -> None:
         try:
             # ✅ 출처뿐 아니라 메시지 본문 접두어로도 레벨을 판정한다
@@ -2221,15 +2239,7 @@ def main() -> int:
             with contextlib.suppress(Exception):
                 _logger.warning("[LOOP] %s", msg)      # 화면 쪽이 실패해도 앱 로그에는 남는다
             with contextlib.suppress(Exception):
-                sp = getattr(w, "server_page", None)
-                if sp is not None and hasattr(sp, "append_log"):
-                    sp.append_log("LOOP", f"WARN {msg}")
-            with contextlib.suppress(Exception):
-                w._system_log_append("WARN/LOOP", msg)
-            for _rt in (getattr(w, "ch1", None), getattr(w, "ch2", None), getattr(w, "pc", None)):
-                with contextlib.suppress(Exception):
-                    if _rt is not None:
-                        _rt.append_log("WARN/LOOP", msg)   # CH1·CH2·PC 공정 로그 흐름
+                w._log_loop_stall(msg)
 
         start_loop_stall_watch(loop, log=_stall_log)
         with contextlib.suppress(Exception):
