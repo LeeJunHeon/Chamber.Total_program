@@ -2,28 +2,28 @@
  "what": "챔버12(CH1&2 Sputter) 노트북 화면(vanam-process hmi/ch12.tsx — 8단계)",
  "target": "ch12",
  "vanamProcess": {
-  "commit": "0a4b3c308f1a402f9554220c63fea6af3f09030f",
+  "commit": "0ed5f7b0d60465ee9acc1917fa68c048e4675f65",
   "branch": "ch12-web",
   "clean": true
  },
- "builtAt": "2026-12-15T10:56:25.648Z",
+ "builtAt": "2026-12-17T06:40:28.381Z",
  "esbuild": "0.28.2",
  "tailwindcss": "4.3.3",
  "files": [
   {
-   "path": "assets/app-A6A2D85B.css",
-   "bytes": 41296,
-   "sha256": "a6a2d85b21ca31a19c2d01e7c9b8e8baa92356e89a09ae661db008bf7ea26dd6"
+   "path": "assets/app-DDA8F2EA.css",
+   "bytes": 41323,
+   "sha256": "dda8f2ea2720ce4a20e5a774c585d2372eddd5296efbfb245f3b168996b0f077"
   },
   {
-   "path": "assets/app-XURHVZ2M.js",
-   "bytes": 588811,
-   "sha256": "82edc34f4a740146d55bf9ccfd9d71a6358008a1403389883fdd6e06a2ce3d3e"
+   "path": "assets/app-UVR3XGIM.js",
+   "bytes": 590010,
+   "sha256": "ca04b88a946cc3b474a42e40fc107a578482d816c43447c57d9618f097e7d097"
   },
   {
    "path": "index.html",
    "bytes": 353,
-   "sha256": "6cb7a4bc177326874037a3a6ef427fa62de9a1d2982340b6733695d7d5265785"
+   "sha256": "025e95e8275fe94465d4d531dd6d97fc0bcfb2b317520d599905891b97d4fb3f"
   }
  ]
 }
