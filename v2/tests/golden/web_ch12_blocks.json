@@ -1,7 +1,7 @@
 {
  "_설명": "챔버12 웹 검사 골든 — 블록 검사·시퀀스 편집(v2.tools.make_web_golden_ch12 가 만든다 — 손으로 고치지 않음). 모양은 생성기 머리말",
  "defsVersion": 1,
- "defsHash": "46e657d0ffb8772c37cb42964801fdcb869a7280542d18c5044c0bb8e780f1e5",
+ "defsHash": "b520a5542ad5d761b721a4875593d9703aaf5fc16015def22c901e329d3afd1b",
  "defs": {
   "version": 1,
   "blocks": {
@@ -628,8 +628,8 @@
        "desc": ""
       }
      ],
-     "steps": "DC_POWER_SET · DC2_POWER_SET · DC_PULSE_START · [CH2 SW_POWER_SELECT ON] RF_PULSE_START · [RF Pulse 없으면 SW_POWER_SELECT OFF] RF_POWER_SET — 병렬 = (DC∨DC2)∧(RF∨RF Pulse)",
-     "v1": "pc:2447-2550",
+     "steps": "[RF Pulse 없으면 SW_POWER_SELECT OFF] RF_POWER_SET(목표 도달까지) · DC_POWER_SET · DC2_POWER_SET · DC_PULSE_START · [CH2 SW_POWER_SELECT ON] RF_PULSE_START — RF 연속 먼저(램프업이 가장 김), 병렬 = (DC∨DC2)∧(RF∨RF Pulse) — DC1·RF Pulse 만",
+     "v1": "pc:2447-2550·v1 fb7069b",
      "touches": true,
      "chamber": null,
      "needs": "",

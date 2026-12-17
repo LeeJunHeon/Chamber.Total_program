@@ -547,4 +547,26 @@ ITEMS = [
               "v2/tests/test_verify_fixes.py::test_7_plc_coil_and_mfc_state_swallowed_failures_go_to_notice_not_every_row_log; "
               "v2/tests/test_verify_fixes.py::test_7_device_timing_heater_thickness_process_txt_notice",
          status="done", note="D456"),
+    dict(id="SYNC-605", area="sync",
+         desc="히터 종료 결과 on_done(ok) — 실패(링크 없음·쓰기 실패)는 파워만 끄기에서 '끄기 미확인', 인자 없음 = 미확인",
+         v1="controller/heater_service.py:433-466 shutdown(v1 은 결과 콜백 없음 — 경고 로그만)",
+         v2="v2/ch12/heater_commands.py; v2/ch12/safety.py",
+         test="v2/tests/test_verify_fixes.py::test_8_heater_shutdown_reports_success_or_failure; "
+              "v2/tests/test_verify_fixes.py::test_8_power_off_only_counts_heater_failure_as_unconfirmed; "
+              "v2/tests/test_verify_fixes.py::test_8_resume_power_off_only_heater_result",
+         status="done", note="D457"),
+    dict(id="SYNC-606", area="sync",
+         desc="재시작 판단 오류 — 부분별 _fallback 을 따로 감쌈, 정리 실패 부분은 _restart_pending 유지·저널 그대로·error 사건",
+         v1="(v1 에 재시작 이어가기 없음 — v2 결정 D94 계열)",
+         v2="v2/ch12/resume.py",
+         test="v2/tests/test_verify_fixes.py::test_9_judgement_error_fallback_each_part_failed_part_stays_pending; "
+              "v2/tests/test_verify_fixes.py::test_9_fallback_failure_inside_judgement_does_not_stop_other_parts; "
+              "v2/tests/test_verify_fixes.py::test_9_real_rig_fallback_failure_keeps_restart_pending_and_journal",
+         status="done", note="D458"),
+    dict(id="SYNC-607", area="sync",
+         desc="power_on 블록 설명을 켜는 순서(RF 연속 먼저 — v1 main fb7069b)로, 웹 묶음 23 블록 글",
+         v1="main.py _create_process_sequence(v1 main fb7069b — RF 연속 먼저)",
+         v2="v2/ch12/blocks.py; v2/ch12/process_steps.py(power_on_steps)",
+         test="v2/tests/test_verify_fixes.py::test_10_power_on_block_text_follows_power_on_steps_order",
+         status="done", note="D459"),
 ]

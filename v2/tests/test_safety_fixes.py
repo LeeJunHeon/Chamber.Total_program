@@ -446,7 +446,8 @@ def test_resume_power_off_only_counts_failed_and_missing_results(tmp_path):
 
 def test_off_ok_reads_each_callback_shape():
     from v2.ch12.safety import off_ok
-    assert off_ok() is True                                                     # 히터 RUN=0(인자 없음)
+    assert off_ok(True) and not off_ok(False)                                   # 히터 RUN=0(확인 bool)
+    assert off_ok() is False                                                    # 인자 없음 = 결과 모름 → 미확인(D457)
     assert off_ok(Result(None, Status.OK, 1)) and not off_ok(_fail_res())      # PLC
     assert off_ok(None) and not off_ok("POWER_OFF_UNCONFIRMED")                # DC·RF 연속
     assert off_ok(None, True) and not off_ok(None, False) and not off_ok("DCP_OFF_UNCONFIRMED", False)   # 펄스

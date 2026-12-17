@@ -85,8 +85,8 @@ def test_heat036_shutdown_turns_run_off_and_closes_csv(tmp_path):
     assert r.call(r.eng.turn_on, 150.0)[0]
     r.run(10)
     done = []
-    r.eng.shutdown(on_done=lambda: done.append(1))
-    assert done and r.plc.writes()[-1] == ("wc", 640, False) and not r.plc.M[640]
+    r.eng.shutdown(on_done=done.append)
+    assert done == [True] and r.plc.writes()[-1] == ("wc", 640, False) and not r.plc.M[640]
     assert r.log_texts("프로그램 종료 — 히터 RUN OFF")
     sink.shutdown()
     lines = sorted(tmp_path.glob("CH2_HEATER_*"))[0].read_text(encoding="utf-8-sig").strip().splitlines()
@@ -97,8 +97,10 @@ def test_heat036_shutdown_turns_run_off_and_closes_csv(tmp_path):
     assert r2.call(r2.eng.turn_on, 150.0)[0]
     r2.run(3)
     r2.plc.connected = False
-    r2.eng.shutdown()
+    done2 = []
+    r2.eng.shutdown(on_done=done2.append)
     assert r2.log_texts("⚠ 종료 시 히터 OFF 를 보내지 못함 — PLC 워치독이 30초 뒤 차단")
+    assert done2 == [False]                                                    # 보내지 못함 = 실패(D457)
 
 
 def test_heat111_start_logs():

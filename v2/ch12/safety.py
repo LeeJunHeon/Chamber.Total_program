@@ -65,10 +65,13 @@ RF_UNITS = (("ch2", "ch2.rf.enable", "plc.dcv_write_2", "ch2.rf.fwd_w"), ("pc", 
 
 def off_ok(*a) -> bool:
     """끄기 결과 콜백 인자 → 끄기가 확인됐나. Result(.status — PLC) · (사유 — DC·RF 연속, None = 확인) ·
-    (사유, 확인 — DC Pulse·RF Pulse) · 인자 없음(히터 RUN=0 — 보내지 못하면 히터가 따로 남김)."""
+    (사유, 확인 — DC Pulse·RF Pulse) · (확인 bool — 히터 RUN=0). 인자 없음은 결과를 알 수 없으니 미확인(D457 —
+    예전에는 '인자 없음 = 성공'이라 히터 RUN=0 을 보내지 못해도 '끝남'으로 셌다)."""
     if not a:
-        return True
+        return False
     r = a[0]
+    if len(a) == 1 and isinstance(r, bool):
+        return r
     st = getattr(r, "status", None)
     if st is not None:
         return st == Status.OK

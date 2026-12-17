@@ -32,6 +32,8 @@
 - 엔진으로 정지 순서를 되살리지 못했거나 판단 중 오류(_fallback): 그 부분이 켤 수 있는 D/A·펄스(CH2 는 히터도)만 끄고 가스를 닫는다
   (CH1·CH2 = PLC 가스 밸브 Ar·O₂·N₂·Main 가스, PC = CH1 MFC 의 고른 채널 FLOW OFF) — 이미 이어간 부분의 출력·드라이버·가스는 그대로.
   판단은 결과 뒤에 확정한다(이어가기는 resume_from 성공 뒤) — 그 전에 예외가 나면 run 이 그 부분을 _fallback 으로 확정.
+  _fallback 은 부분마다 따로 감싼다(D458) — 한 부분의 정리 오류가 다른 부분 정리를 막지 않는다. 정리 자체가 실패한 부분(failed)은
+  _restart_pending 을 그대로 두고(새 시작 거부) 저널도 풀지 않으며(다음 시작이 다시 판단) error 사건(internal_error)을 낸다.
 
 의도적 종료(intentional_exit — 콘솔 닫기·Ctrl+C·로그오프·윈도우 종료·SIGTERM)
   저널에 먼저 '의도적 종료'를 적고(이어가지 않게) → 공정 중이면 공정을 멈추고(run_end error PROGRAM_EXIT — 챔버: program_exit,
@@ -342,6 +344,7 @@ class ResumeManager:
         self.closed = False
         self.stop_all: Optional[str] = None            # 판단 중에 ALL STOP 이 왔다(safety.all_stop) — 사유(출처)
         self.error: Optional[str] = None
+        self.failed: Dict[str, str] = {}               # 정리(_fallback) 자체가 실패한 부분 → 오류(D458 — 새 시작 계속 거부)
         self._thread = None
 
     # ── 시작 전(조립 뒤·worker 시작 전) ──
@@ -422,11 +425,12 @@ class ResumeManager:
                     self._fallback(part, f"판단 오류: {e!r}")
         finally:
             for part in list(self.active):
-                if part in self.decisions:                 # 판단하지 못한 부분은 옛 저널 그대로(다음 시작이 다시 판단)
+                failed = part in self.failed               # 정리 실패 — 새 시작을 계속 막고 저널도 그대로(D458)
+                if part in self.decisions and not failed:  # 판단하지 못한 부분은 옛 저널 그대로(다음 시작이 다시 판단)
                     self.j.release(part)
                 eng = self.sys.engine(J.ENGINE_OF[part])
                 if eng is not None:
-                    eng._restart_pending = False
+                    eng._restart_pending = failed
             self.sys.row_listeners[:] = [f for f in self.sys.row_listeners if f != self._on_row]
             self.done = True
             self.clock.notify()
@@ -577,7 +581,35 @@ class ResumeManager:
 
     def _fallback(self, part: str, why: str) -> None:
         """엔진으로 정지 순서를 되살리지 못함(또는 판단 오류) — 그 부분이 켤 수 있는 파워·펄스만 끄고 가스를 닫은 뒤
-        run_end error PROGRAM_RESTART 를 직접 낸다. 이미 이어간 부분(다른 챔버·PC)의 출력·가스는 건드리지 않는다(part_power)."""
+        run_end error PROGRAM_RESTART 를 직접 낸다. 이미 이어간 부분(다른 챔버·PC)의 출력·가스는 건드리지 않는다(part_power).
+        부분마다 따로 감싼다(D458) — 이 정리가 예외면 _part_failed(새 시작 계속 거부·저널 그대로·error 사건)."""
+        try:
+            self._fallback_now(part, why)
+        except Exception as e:
+            self._part_failed(part, why, e)
+
+    def _part_failed(self, part: str, why: str, e: BaseException) -> None:
+        """그 부분의 재시작 정리가 실패 — 판단 기록에 남기고 error 사건(internal_error)·run_end 를 낸다. run 의 끝에서
+        _restart_pending 을 그대로 두고 저널을 풀지 않는다(다음 시작이 다시 판단 — 그 사이 장비 출력 확인 필요)."""
+        err = repr(e)
+        self.failed[part] = err
+        doc = self.active.get(part) or {}
+        dec = self.decisions.get(part) or self._pending.pop(part, None) or {"part": part, "run_id": doc.get("run_id")}
+        dec.update(result="fallback_failed", resume=False, error=err)
+        self.decisions[part] = dec
+        text = f"{part} 재시작 정리 실패({why}) — 새 시작을 막아 둡니다. 장비 출력을 확인한 뒤 프로그램을 다시 켜십시오: {err}"
+        self.say(text)
+        try:
+            self.sys.emit(f"engine:{part}", "internal_error", text, level="error", code="INTERNAL_ERROR",
+                          event={"run_id": doc.get("run_id"), "part": part, "why": why})
+        except Exception as e2:
+            self.say(f"{part} 정리 실패 사건 내기 실패: {e2!r}")
+        try:
+            self._emit_end(part, doc.get("run_id"), f"재시작 — {why} · 정리 실패: {err}")
+        except Exception as e2:
+            self.say(f"{part} run_end 내기 실패: {e2!r}")
+
+    def _fallback_now(self, part: str, why: str) -> None:
         doc = self.active.get(part) or {}
         dec = self.decisions.get(part) or self._pending.pop(part, None) or {"part": part, "run_id": doc.get("run_id")}
         dec.update(result="fallback", resume=False)
@@ -677,8 +709,11 @@ class ResumeManager:
         except Exception as e:
             self.say(f"PC 재시작 정지 오류: {e!r}")
             resumed = [p for p, d in self.decisions.items() if d.get("result") == "resumed"]
-            power_off_only(self.sys, "PROGRAM_RESTART", log=self.say,       # PC 것만(이어간 챔버의 드라이버는 그대로)
-                           **part_power(self.sys, "pc", resumed, gas_idx=st.get("gas_idx")))
+            try:
+                power_off_only(self.sys, "PROGRAM_RESTART", log=self.say,   # PC 것만(이어간 챔버의 드라이버는 그대로)
+                               **part_power(self.sys, "pc", resumed, gas_idx=st.get("gas_idx")))
+            except Exception as e2:
+                return self._part_failed("pc", f"PC 재시작 정지 오류: {e!r}", e2)
         self._emit_end("pc", doc.get("run_id"), f"재시작(공백 {gap:.0f} s) — 플라즈마 클리닝 안전 정지", gap)
 
     def _stop_tsp(self, doc: dict, checks: Optional[List[Check]] = None) -> None:

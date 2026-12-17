@@ -662,3 +662,177 @@ def test_7_device_timing_heater_thickness_process_txt_notice(tmp_path):
     tf.write_row({}, datetime(2026, 12, 17, 10, 0, 0), 0.0)
     assert got[-1][0] == "write_failed" and "thickness-csv-ch1" in got[-1][1] and "두께 기록 CSV 쓰기 실패" in got[-1][1]
     w.stop()
+
+
+# ───────────── 8. 히터 종료 결과 — on_done(ok), '인자 없음 = 성공' 없음 ─────────────
+def _heater_on():
+    from v2.ch12.sim.heater_rig import FastHeaterRig
+    r = FastHeaterRig()
+    r.run(3)
+    assert r.call(r.eng.turn_on, 150.0)[0]
+    r.run(3)
+    return r
+
+
+def test_8_heater_shutdown_reports_success_or_failure():
+    from v2.ch12.sim.heater_rig import FastHeaterRig
+    ok = []
+    r = _heater_on()
+    r.eng.shutdown(on_done=ok.append)                                          # RUN=0 쓰기 성공
+    assert ok == [True] and not r.plc.M[640]
+    bad = []
+    r = _heater_on()
+    r.plc.connected = False                                                    # 링크 없음 — 보내지 못함
+    r.eng.shutdown(on_done=bad.append)
+    assert bad == [False]
+    bad = []
+    r = _heater_on()
+    r.plc.fail_writes = True                                                   # 보냈지만 쓰기 실패
+    r.eng.shutdown(on_done=bad.append)
+    assert bad == [False] and r.plc.M[640] and r.log_texts("⚠ 종료 시 히터 OFF 실패")
+    idle = []
+    r = FastHeaterRig()
+    r.run(3)
+    r.plc.connected = False                                                    # RUN 이 아니면 끌 것이 없음 = 꺼져 있음
+    r.eng.shutdown(on_done=idle.append)
+    assert idle == [True]
+
+
+class _OffHeater:
+    def __init__(self, ok):
+        self.ok, self.calls = ok, 0
+
+    def shutdown(self, on_done=None):
+        self.calls += 1
+        on_done(self.ok)
+
+
+def test_8_power_off_only_counts_heater_failure_as_unconfirmed(tmp_path):
+    from v2.tests.test_safety import done as sdone, make as smake
+    rig = smake(tmp_path)
+    try:
+        rig.loop.run(2)
+        rig.safety.heater = h = _OffHeater(False)
+        res = rig.safety.power_off_only("PROGRAM_EXIT")
+        assert h.calls == 1 and "히터 RUN=0" in res["failed"] and "히터 RUN=0" not in res["done"], res
+        rel = [x for x in rig.safety.events if x.kind == "released" and x.rule == "S32"]
+        assert rel[-1].level == "warn" and "히터 RUN=0" in rel[-1].detail
+    finally:
+        sdone(rig)
+
+
+def test_8_resume_power_off_only_heater_result(tmp_path, monkeypatch):
+    from v2.ch12 import journal as J, resume as RS
+    from v2.tests.test_safety import done as sdone, make as smake
+    rig = smake(tmp_path)
+    try:
+        rig.loop.run(2)
+        for ok, key in ((False, "failed"), (True, "done")):
+            h = _OffHeater(ok)
+            monkeypatch.setattr(J, "heater_of", lambda s, h=h: h)
+            res = RS.power_off_only(rig, "TEST", 0.0, heater=True, plc_idx=[], pulses=False, drivers=[])
+            assert res[key] == ["히터 RUN=0"] and res["pending"] == [], res
+    finally:
+        sdone(rig)
+
+
+# ───────────── 9. 재시작 판단 오류 — 부분별 _fallback 을 따로, 실패한 부분은 새 시작을 계속 막음 ─────────────
+def _resumer(monkeypatch, parts, bad):
+    from v2.ch12 import journal as J, resume as RS
+    ev, released = [], []
+    engs = {J.ENGINE_OF[p]: NS(_restart_pending=True) for p in parts}
+    sysm = NS(clock=NS(notify=lambda: None, monotonic=lambda: 0.0), cfg={}, engine=engs.get, row_listeners=[],
+              emit=lambda src, kind, text, **k: ev.append((src, kind, text, k.get("level"), k.get("code"))))
+    jr = NS(release=released.append)
+    m = RS.ResumeManager(sysm, jr)
+    m.active = {p: {"run_id": f"R-{p}", "state": {}} for p in parts}
+    monkeypatch.setattr(RS, "part_power", lambda s, part, resumed=(), gas_idx=None: {"plc_idx": [part]})
+
+    def off(s, why, **k):
+        if k["plc_idx"][0] in bad:
+            raise RuntimeError("시험 — 비상 끄기 오류")
+        return {"done": ["x"], "failed": [], "pending": []}
+    monkeypatch.setattr(RS, "power_off_only", off)
+    monkeypatch.setattr(m, "_tsp_off", lambda: None)
+    return m, engs, ev, released
+
+
+def test_9_judgement_error_fallback_each_part_failed_part_stays_pending(monkeypatch):
+    m, engs, ev, released = _resumer(monkeypatch, ("ch1", "ch2", "pc"), bad={"ch1"})
+
+    def boom():
+        raise RuntimeError("시험 — 판단 오류")
+    m._run = boom
+    m.run()
+    assert m.done and "판단 오류" in m.error
+    assert set(m.failed) == {"ch1"} and "비상 끄기 오류" in m.failed["ch1"]
+    assert m.decisions["ch1"]["result"] == "fallback_failed" and m.decisions["ch1"]["error"]
+    assert m.decisions["ch2"]["result"] == m.decisions["pc"]["result"] == "fallback"            # ch1 실패가 뒤 부분을 막지 않음
+    assert m.decisions["ch2"]["power_off"]["done"] == ["x"]
+    assert sorted(released) == ["ch2", "pc"]                                                   # 실패한 ch1 저널은 그대로
+    assert engs["proc.ch1"]._restart_pending is True                                          # 새 시작 계속 거부
+    assert engs["proc.ch2"]._restart_pending is False and engs["pc"]._restart_pending is False
+    errs = [x for x in ev if x[1] == "internal_error"]
+    assert len(errs) == 1 and errs[0][0] == "engine:ch1" and errs[0][3] == "error" and errs[0][4] == "INTERNAL_ERROR"
+    assert "재시작 정리 실패" in errs[0][2] and "프로그램을 다시 켜십시오" in errs[0][2]
+    ends = {x[0]: x[2] for x in ev if x[1] == "run_end"}
+    assert set(ends) == {"engine:ch1", "engine:ch2", "engine:pc"} and "정리 실패" in ends["engine:ch1"]
+
+
+def test_9_fallback_failure_inside_judgement_does_not_stop_other_parts(monkeypatch):
+    """_chamber 안의 _fallback(엔진 없음)이 실패해도 run 은 계속 — 다음 부분(ch2)을 판단한다."""
+    m, engs, ev, released = _resumer(monkeypatch, ("ch1", "ch2"), bad={"ch1"})
+    seen = []
+
+    def run_():
+        for ch in ("ch1", "ch2"):
+            seen.append(ch)
+            m._fallback(ch, "엔진 없음")
+    m._run = run_
+    m.run()
+    assert seen == ["ch1", "ch2"] and m.error is None
+    assert set(m.failed) == {"ch1"} and m.decisions["ch2"]["result"] == "fallback"
+    assert released == ["ch2"] and engs["proc.ch1"]._restart_pending and not engs["proc.ch2"]._restart_pending
+
+
+def test_9_real_rig_fallback_failure_keeps_restart_pending_and_journal(tmp_path, monkeypatch):
+    from v2.ch12 import resume as RS
+    from v2.tests import test_resume as TR
+    rig, e = TR.start_run(tmp_path, "ch1")
+    TR.kill_at_block(rig, e, "main", 5.0)
+
+    def boom(rig2):
+        def raise_(*a, **k):
+            raise RuntimeError("시험 — 이어가기 중 예외")
+        rig2.eng["ch1"].resume_from = raise_
+
+        def off(*a, **k):
+            raise RuntimeError("시험 — 비상 끄기 오류")
+        monkeypatch.setattr(RS, "power_off_only", off)
+    rig2, e2, dec = TR.revive(tmp_path, rig, 2.0, to_end=False, before_start=boom)
+    try:
+        assert dec["result"] == "fallback_failed" and "비상 끄기 오류" in rig2.resumer.failed["ch1"]
+        TR.RR.drive(rig2, lambda: False, 3)
+        assert e2._restart_pending and e2.start_guard() == "RESTART_PENDING"
+        rig2.journal.flush()
+        assert TR.journal_of(tmp_path, "ch1").get("resume_pending") is True                 # 다음 시작이 다시 판단
+        errs = [x for x in rig2.events if x.code == "INTERNAL_ERROR" and x.source == "engine:ch1"]
+        assert errs and "재시작 정리 실패" in errs[0].detail
+    finally:
+        TR.RR.finish(rig2)
+
+
+# ───────────── 10. power_on 블록 설명 = 실제 켜는 순서(RF 연속 먼저) ─────────────
+def test_10_power_on_block_text_follows_power_on_steps_order():
+    from v2.ch12 import blocks as BK, process_steps as PS
+    from v2.tests.test_blocks import CFG
+    d = next(b for b in BK.BLOCK_DEFS if b.type == "power_on")
+    sc = PS.step_cfg(CFG, 2)
+    for kw in (dict(rf=100.0, dc=100.0, dc2=50.0, dcp=80.0),                 # RF 연속 + DC 계열
+               dict(dc=100.0, dc2=50.0, dcp=80.0, rfp=60.0)):                 # RF Pulse(RF 연속 없음 — 레시피 검사가 같이 못 쓰게 함)
+        acts = [s.action for s in PS.power_on_steps(sc, **kw) if s.action != "PLC_CMD"]
+        pos = [d.steps.index(a) for a in acts]
+        assert pos == sorted(pos), (acts, d.steps)
+    assert d.steps.index("RF_POWER_SET") < d.steps.index("DC_POWER_SET") < d.steps.index("RF_PULSE_START")
+    assert d.steps.index("SW_POWER_SELECT OFF") < d.steps.index("RF_POWER_SET")
+    assert d.steps.index("SW_POWER_SELECT ON") < d.steps.index("RF_PULSE_START")

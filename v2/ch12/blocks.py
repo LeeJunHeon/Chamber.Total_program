@@ -163,8 +163,9 @@ BLOCK_DEFS: tuple = (
         P("rfp_freq_khz", "float", "kHz", None, label="RF Pulse 주파수", desc="0.001~RFPULSE_FREQ_MAX_HZ/1000. 장비에는 Hz"),
         P("rfp_duty", "int", "%", None, min=1, max=99, label="RF Pulse 듀티"),
         P("rf_power", "float", "W", None, min=0.0, min_exclusive=True, label="RF Power")),
-        "DC_POWER_SET · DC2_POWER_SET · DC_PULSE_START · [CH2 SW_POWER_SELECT ON] RF_PULSE_START · "
-        "[RF Pulse 없으면 SW_POWER_SELECT OFF] RF_POWER_SET — 병렬 = (DC∨DC2)∧(RF∨RF Pulse)", "pc:2447-2550",
+        "[RF Pulse 없으면 SW_POWER_SELECT OFF] RF_POWER_SET(목표 도달까지) · DC_POWER_SET · DC2_POWER_SET · DC_PULSE_START · "
+        "[CH2 SW_POWER_SELECT ON] RF_PULSE_START — RF 연속 먼저(램프업이 가장 김), "
+        "병렬 = (DC∨DC2)∧(RF∨RF Pulse) — DC1·RF Pulse 만", "pc:2447-2550·v1 fb7069b",
         pausable=True, pause="파워 램프 정지 — 지금 출력값 유지(목표 쓰기 멈춤), 재개하면 목표까지 램프 계속",
         desc="램프 도중 재시작은 이 블록 설정을 처음부터 다시 씀. RF Pulse 뒤 Power Delay 는 뒤 대기 블록(PC_RF_PULSE_POST_ON_DELAY_MS)"),
     BlockDef("wait", "대기", (

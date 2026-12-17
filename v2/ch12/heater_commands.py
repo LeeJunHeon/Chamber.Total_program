@@ -263,9 +263,10 @@ class HeaterCommands:
         return True, f"DAC 상한 {self.hold.value} 고정({src})"
 
     # ═══════════════════════ 종료 ═══════════════════════
-    def shutdown(self, on_done: Optional[Callable[[], None]] = None) -> None:
+    def shutdown(self, on_done: Optional[Callable[[bool], None]] = None) -> None:
         """프로그램 종료(v1 shutdown, heater_service.py:433-466): 폴링·워치독 정지 → RUN 이고 링크 있으면 RUN=0 1회 → CSV 닫기.
-        RUN=0 은 안전 요청(앞의 쓰기 대기열을 버리고 맨 앞)."""
+        RUN=0 은 안전 요청(앞의 쓰기 대기열을 버리고 맨 앞). on_done(ok) — ok = 히터가 꺼져 있음(RUN 이 아니었거나 RUN=0 쓰기
+        성공). RUN 인데 링크가 없거나·쓰기가 막혔거나·쓰기에 실패하면 False(power_off_only 가 '끄기 미확인'으로 센다 — D457)."""
         with self._lock:
             self._stopping = True
             run = bool(self._st.get("run"))
@@ -292,7 +293,7 @@ class HeaterCommands:
                 except Exception:
                     pass
             if on_done is not None:
-                on_done()
+                on_done((not run) or bool(done))
         if not run or not self._link_up() or not self.writes_allowed:
             finish(False)
             return

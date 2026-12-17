@@ -421,7 +421,8 @@ def test_resume_from_exception_falls_back_and_is_not_marked_decided(tmp_path):
         assert not rig2.sims["ch1.rfpulse"].out and not v.last("plc.main_1_gas_sw") and not v.last("plc.ar_1_gas_sw")
         ends = [m for m in rig2.hub.recent if m["type"] == "run_end"]
         assert ends and ends[-1]["data"]["reasonCode"] == "PROGRAM_RESTART"
-        assert journal_of(tmp_path, "ch1").get("resume_pending") is not True                # 판단 끝 — 저널 풀림
+        rig2.journal.flush()                     # 1초 쓰기 스레드는 실제 스레드 — 가상 시간 3 tick 뒤에도 아직 안 썼을 수 있다
+        assert journal_of(tmp_path, "ch1").get("resume_pending") is not True                # 판단 끝 — 저널 풀림(held 면 안 써짐)
     finally:
         RR.finish(rig2)
 

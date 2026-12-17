@@ -1201,4 +1201,28 @@ DECISIONS += [
          where="v2/ch12/system.py(watch_writer); v2/ch12/outputs/base.py(notice_for·Owned.fail_notice); v2/ch12/outputs/*.py; "
                "v2/ch12/pc_log.py; v2/ch12/process_engine.py; v2/ch12/plasma_cleaning.py; v2/ch12/tsp_engine.py; v2/ch12/assembly.py; "
                "v2/tests/test_verify_fixes.py"),
+    dict(id="D457", title="2026-12-17 히터 종료 결과를 on_done(ok) 로 — '인자 없음 = 성공' 규칙 없앰",
+         decision="HeaterEngine.shutdown 의 on_done 에 성공 여부를 넘긴다: RUN 이 아니었으면(끌 것 없음) 또는 RUN=0 쓰기 성공이면 True, "
+                  "RUN 인데 링크 없음·쓰기 막힘·쓰기 실패면 False. safety.off_ok 는 bool 하나를 그대로 읽고, 인자가 없으면 결과를 모르는 "
+                  "것이니 미확인(False). 전: shutdown 이 실패도 인자 없이 불렀고 off_ok 가 '인자 없음 = 성공'이라 파워만 끄기(S32·"
+                  "resume.power_off_only)가 히터를 '끝남'으로 셌다. 공정 흐름용 heater_off·after_row 의 on_done(완료 알림)은 그대로.",
+         reason="사용자 지시 2026-12-17(결함 8)", confirm=False,
+         where="v2/ch12/heater_commands.py(shutdown); v2/ch12/safety.py(off_ok); v2/tests/test_verify_fixes.py; "
+               "v2/tests/test_safety_fixes.py; v2/tests/test_inv_heat.py"),
+    dict(id="D458", title="2026-12-17 재시작 판단 오류 — 부분별 _fallback 을 따로 감싸고 실패한 부분은 새 시작을 계속 막음",
+         decision="ResumeManager._fallback 을 부분마다 try 로 감싼다(_fallback_now) — 한 부분의 비상 끄기·run_end 오류가 다른 부분 정리를 "
+                  "막지 않는다. 정리 자체가 실패한 부분(failed)은 판단 기록 result=fallback_failed·error, internal_error 사건(error, "
+                  "INTERNAL_ERROR — '새 시작을 막아 둡니다. 장비 출력을 확인한 뒤 프로그램을 다시 켜십시오')과 run_end(정리 실패)를 내고, "
+                  "run 끝에서 엔진 _restart_pending 을 그대로 두며(새 시작 RESTART_PENDING 거부) 저널도 풀지 않는다(다음 시작이 다시 판단). "
+                  "PC 정지 순서 오류 뒤의 비상 끄기도 같게. 전: 판단 오류 처리의 _fallback 이 예외면 남은 부분은 정리 없이 넘어가고 "
+                  "finally 가 모든 엔진의 _restart_pending 을 풀어 새 시작을 받았다.",
+         reason="사용자 지시 2026-12-17(결함 9)", confirm=False,
+         where="v2/ch12/resume.py(run·_fallback·_part_failed·_stop_pc); v2/tests/test_verify_fixes.py"),
+    dict(id="D459", title="2026-12-17 power_on 블록 설명을 실제 켜는 순서(RF 연속 먼저)로",
+         decision="blocks.py power_on 의 펼친 스텝 설명을 process_steps.power_on_steps(v1 main fb7069b) 순서로: [RF Pulse 없으면 "
+                  "SW_POWER_SELECT OFF] RF_POWER_SET(목표 도달까지) → DC_POWER_SET → DC2_POWER_SET → DC_PULSE_START → [CH2 SW_POWER_SELECT "
+                  "ON] RF_PULSE_START, 병렬은 DC1·RF Pulse 만. 웹 묶음 23 의 블록 글이 바뀐다(이력에 적음, PINNED·골든 갱신). 시험이 "
+                  "설명의 단계 순서와 power_on_steps 의 순서를 맞춰 본다.",
+         reason="사용자 지시 2026-12-17(결함 10)", confirm=False,
+         where="v2/ch12/blocks.py; v2/ch12/web_schema.py; v2/tests/golden/web_ch12_*.json; v2/tests/test_verify_fixes.py"),
 ]
