@@ -325,6 +325,8 @@ class Ch12System:
         # ── TSP(쓰는 동안만 읽기)·TSP 게이지(잡을 때만 worker)·카메라 ──
         w = self.workers["tsp"] = Worker("tsp", g("tsp", fx["tsp"]), writes_allowed=wr, on_event=self._ev_for("tsp"))
         self.enabled["tsp"] = True
+        for w_ in self.workers.values():       # 상시 worker(PLC·MFC·IG·STM·TSP)는 본문이 오류로 끝나면 백오프 뒤 다시 시작(D453)
+            w_.restart_on_crash = True
         self.tsp = T.TspDriver(clock, w, c, wr, on_event=self._ev_for("tsp"))
         sources.append(self.tsp.source())
         # TSP 게이지(D67): 두 번째 연결을 열지 않고 CH1 IG worker(4001)를 공유 소유권으로 잡는다 — transports.tsp_ig 는 쓰지 않음

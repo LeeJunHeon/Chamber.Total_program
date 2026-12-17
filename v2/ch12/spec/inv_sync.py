@@ -510,4 +510,20 @@ ITEMS = [
               "v2/tests/test_uplink.py::test_repeated_or_expired_stop_does_not_supersede; "
               "v2/tests/test_uplink.py::test_uplink_stop_cancels_queued_commands_into_spool",
          status="done", note="D452"),
+    dict(id="SYNC-601", area="sync",
+         desc="worker 예외 처리 안 입력 비우기 TransportError → 끊고 재연결, 실행 중 요청은 늘 결과, 상시 worker 는 본문 오류마다 error 사건 + "
+              "백오프 뒤 다시 시작",
+         v1="lib/comm_policy.py·device/*.py(v1 은 asyncio 작업 — 장비별 재연결 루프)", v2="v2/common/worker.py; v2/ch12/system.py",
+         test="v2/tests/test_verify_fixes.py::test_4_reset_input_port_error_disconnects_and_returns_result; "
+              "v2/tests/test_verify_fixes.py::test_4_unexpected_error_still_returns_inflight_result_dead_worker; "
+              "v2/tests/test_verify_fixes.py::test_4_always_on_worker_restarts_with_backoff_and_error_event_each_time; "
+              "v2/tests/test_verify_fixes.py::test_4_system_always_on_workers_restart_after_crash",
+         status="done", note="D453"),
+    dict(id="SYNC-602", area="sync",
+         desc="죽은 worker 는 not_before 요청을 그 시각에 LINK_DOWN — RF 정지 램프·ZeroThenOff 재시도가 끝까지 가서 출력 OFF 미확인 경고",
+         v1="device/rf_power.py:863-925(_finish_power_off — v1 은 asyncio sleep 이라 재귀 없음)", v2="v2/common/worker.py; v2/common/clock.py",
+         test="v2/tests/test_verify_fixes.py::test_5_dead_worker_returns_link_down_at_not_before; "
+              "v2/tests/test_verify_fixes.py::test_5_rf_rampdown_and_zero_retry_on_dead_plc_worker_end_with_warning; "
+              "v2/tests/test_safety_fixes.py::test_worker_thread_crash_sets_disconnected_and_returns_pending",
+         status="done", note="D454"),
 ]

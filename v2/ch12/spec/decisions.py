@@ -1156,4 +1156,23 @@ DECISIONS += [
                   "바로 넣어 다음 시작 때 올린다. 사유 STOP_SUPERSEDED 를 더해 웹 묶음 23.",
          reason="사용자 지시 2026-12-17(결함 3)", confirm=False,
          where="v2/ch12/uplink.py; v2/ch12/commands.py(STOP_SUPERSEDED·CANCELLED 설명); v2/ch12/web_schema.py(묶음 23); v2/tests/test_uplink.py"),
+    dict(id="D453", title="2026-12-17 worker — 예외 처리 안의 입력 비우기 오류는 끊고 재연결·실행 중 요청은 늘 결과·상시 worker 다시 시작",
+         decision="무응답·드라이버 오류·취소 뒤 입력 비우기(reset_input)가 TransportError 를 내면 끊고 재연결(_disconnect) — 전: except 절 "
+                  "밖으로 나가 스레드가 죽고 실행 중 요청의 결과(_finish)가 영영 오지 않았다. 본문이 그 밖의 예상 못 한 오류로 끝나도 실행 "
+                  "중이던 요청은 LINK_DOWN 결과를 받는다. 상시 worker(PLC·MFC·IG·STM·TSP — system 이 restart_on_crash)는 본문이 오류로 "
+                  "끝날 때마다 thread_exit error 사건(INTERNAL_ERROR, 'n번째 — Ns 뒤 연결부터 다시 시작')을 내고 백오프(재연결 시작·최대 "
+                  "간격 — 최대 간격 이상 잘 돌다 난 오류면 처음부터) 뒤 연결부터 다시 시작한다. 그 사이 요청은 LINK_DOWN. "
+                  "펄스 포트 등은 전처럼 죽은 worker(D454).",
+         reason="사용자 지시 2026-12-17(결함 4)", confirm=False,
+         where="v2/common/worker.py(_reset_input·_body·_run); v2/ch12/system.py; v2/tests/test_verify_fixes.py"),
+    dict(id="D454", title="2026-12-17 죽은 worker 는 not_before 요청을 그 시각에 LINK_DOWN·큐는 더 이른 not_before 가 오면 기다릴 시각을 다시",
+         decision="다시 시작하지 않는 worker 의 본문이 오류로 끝나면 포트를 닫고, 스레드는 stop 까지 남아 남은·새 요청을 LINK_DOWN 으로 "
+                  "돌려준다 — not_before 가 있으면 그 시각에(없으면 submit 에서 바로). 전: 바로 돌려줘 RF 정지 램프 타이머·ZeroThenOff "
+                  "0 W 재시도가 시계가 가지 않은 채 동기 재귀(RecursionError)로 끊겨 출력 OFF 미확인 경고(output_off_unconfirmed·"
+                  "power_off_failed)가 나가지 않았다. 지금은 시각대로 다시 시도하다 POWER_OFF_ZERO_DEADLINE_S 뒤 경고. 같이 고침: "
+                  "ClockQueue.get 이 기다리는 동안 다른 스레드가 더 이른 not_before 항목을 넣으면 깨어 기다릴 시각을 다시 정한다 — 전에는 "
+                  "실제 시계 최대 1 s, 가상 시계는 다른 참가자의 다음 시각까지 늦게 꺼냈다. 죽은 worker 의 running 은 False.",
+         reason="사용자 지시 2026-12-17(결함 5)", confirm=False,
+         where="v2/common/worker.py(submit·_dead_loop); v2/common/clock.py(ClockQueue.get); v2/tests/test_verify_fixes.py; "
+               "v2/tests/test_safety_fixes.py"),
 ]

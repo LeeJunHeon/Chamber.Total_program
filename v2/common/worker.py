@@ -12,7 +12,12 @@
 - 억제 구간(suppress): 예정된 무응답(예: 이온 게이지 필라멘트 전환) — 무응답을 실패로 세지 않는다.
 - 이벤트(on_event)와 요청 결과(on_done)는 worker 스레드에서 부른다 — 받는 쪽은 짧게 처리할 것.
 - 받는 쪽 콜백(on_event·on_done)이 예외를 내도 스레드는 계속 돈다 — internal_error 사건(code INTERNAL_ERROR)으로 낸다.
-  스레드가 끝나면(정지·오류) connected=False 와 thread_exit 사건. 오류로 끝나면 남은 요청은 LINK_DOWN 결과로 돌려준다.
+  스레드가 끝나면(정지·오류) connected=False 와 thread_exit 사건.
+- 실행 중 요청은 어떤 경우에도 결과를 돌려준다(D453): 예외 처리 안의 입력 비우기(reset_input)가 포트 오류를 내면 끊고
+  재연결로, 그 밖의 예상 못 한 오류로 본문이 끝나도 실행 중이던 요청은 LINK_DOWN 결과를 받는다.
+- 본문이 오류로 끝나면: restart_on_crash(상시 worker — 챔버12 PLC·MFC·IG·TSP·STM)는 매번 error 사건을 내고 백오프 뒤
+  연결부터 다시 시작한다(그 사이 요청은 LINK_DOWN). 아니면(펄스 포트 등) 죽은 worker — 남은·새 요청을 LINK_DOWN 으로
+  돌려주는데 not_before 가 있으면 그 시각에 돌려준다(D454 — 바로 돌려주면 재시도·램프 사슬이 동기 재귀로 끊긴다).
 """
 from __future__ import annotations
 
@@ -192,7 +197,7 @@ class Worker:
                  long_outage_s: float = 600.0, probe_s: float = 60.0, log_every_s: float = 600.0,
                  on_event: Optional[Callable[[WorkerEvent], None]] = None,
                  on_connect: Optional[Callable[[Session], None]] = None,
-                 connect_init_timeout_s: float = 5.0) -> None:
+                 connect_init_timeout_s: float = 5.0, restart_on_crash: bool = False) -> None:
         self.name = name
         self.transport = transport
         self.clock = transport.clock
@@ -216,7 +221,13 @@ class Worker:
         self._seqs: List[Sequence] = []
         self.initializing = False      # 연결 직후 초기화(on_connect) 중
         self.callback_errors = 0       # 받는 쪽 콜백 예외 수(internal_error 사건으로 냄)
-        self.crashed = ""              # 스레드가 오류로 끝났으면 그 내용 — 그 뒤 요청은 LINK_DOWN 으로 바로 돌려준다
+        self.crashed = ""              # 죽은 worker(다시 시작하지 않음)면 오류 내용 — 그 뒤 요청은 LINK_DOWN(not_before 면 그 시각에)
+        self.restart_on_crash = restart_on_crash    # 본문이 오류로 끝나면 백오프 뒤 다시 시작(상시 worker)
+        self.crashes = 0               # 본문이 오류로 끝난 횟수
+        self.last_crash = ""
+        self._crash_backoff = Backoff(self.clock, reconnect_start_s, reconnect_max_s, long_outage_s, probe_s, log_every_s)
+        self._body_t0: Optional[float] = None
+        self._executing: Optional[Request] = None   # 본문이 꺼내 실행 중인 요청(결과를 돌려주면 None)
 
     # ───────── 생명주기 ─────────
     def start(self) -> None:
@@ -252,9 +263,9 @@ class Worker:
 
     @property
     def running(self) -> bool:
-        """스레드가 돌고 있고 멈추는 중이 아니다(start 뒤 stop 전) — 연결 여부와 별개."""
+        """스레드가 돌고 있고 멈추는 중이 아니며 죽은 worker 가 아니다(start 뒤 stop 전) — 연결 여부와 별개."""
         t = self._thread
-        return t is not None and t.is_alive() and not self._stop
+        return t is not None and t.is_alive() and not self._stop and not self.crashed
 
     @property
     def stopped(self) -> bool:
@@ -276,8 +287,11 @@ class Worker:
             return
         dropped: List[Request] = []
         with self.clock.cond:
-            crashed = self.crashed
-            if crashed:                               # 스레드가 없다 — 큐에 넣으면 영영 결과가 오지 않는다
+            # 죽은 worker: not_before 가 없으면(또는 스레드까지 끝났으면) 바로 LINK_DOWN, 있으면 큐에 — 남은 스레드(_dead_loop)가
+            # 그 시각에 돌려준다. 바로 돌려주면 재시도·램프 사슬(ZeroThenOff·RF 정지 램프)이 시계가 가지 않은 채 동기 재귀로 끊긴다
+            dead = self.crashed
+            crashed = dead if req.not_before is None or self.stopped else ""
+            if dead:
                 pass
             elif req.kind == "safety" and req.purge:
                 dropped = self.queue.drain(keep=lambda r: r.kind == "safety")
@@ -350,6 +364,8 @@ class Worker:
 
     def _finish(self, res: Result) -> None:
         """요청 결과를 돌려준다. 받는 쪽(on_done)의 예외는 잡아 internal_error 사건으로 — 스레드가 죽지 않게."""
+        if res.request is self._executing:
+            self._executing = None
         cb = res.request.on_done
         if cb is None:
             return
@@ -363,7 +379,42 @@ class Worker:
                        code="INTERNAL_ERROR", level="error")
 
     def _run(self) -> None:
-        crash = ""
+        while True:
+            crash = self._body()
+            try:
+                if self.connected:
+                    self.transport.close()
+            except Exception as e:
+                crash = crash or f"포트 닫기 오류: {e!r}"
+            self.connected = False
+            if not crash:
+                self._emit("thread_exit", "작업 스레드 끝남(정지)")
+                return
+            now = self.clock.monotonic()
+            self.crashes += 1
+            self.last_crash = crash
+            req, self._executing = self._executing, None
+            if req is not None:                      # 실행 중이던 요청도 결과를 받는다
+                self._finish(Result(req, Status.LINK_DOWN, reason="LINK_DOWN", error=crash, started=now, finished=now))
+            if self.restart_on_crash and not self._stop:
+                if self._body_t0 is not None and now - self._body_t0 >= self._crash_backoff.max_s:
+                    self._crash_backoff.on_success()   # 오래 잘 돌다 난 오류 — 간격을 처음부터
+                delay = self._crash_backoff.on_failure()
+                with self.clock.cond:
+                    self._next_attempt = now + delay
+                self._emit("thread_exit", f"작업 스레드가 오류로 끝남({self.crashes}번째) — {delay:g}s 뒤 연결부터 다시 "
+                           f"시작, 그 사이 요청은 통신 끊김으로 돌려줌: {crash}", code="INTERNAL_ERROR", level="error")
+                continue
+            with self.clock.cond:
+                self.crashed = crash
+            self._emit("thread_exit", f"작업 스레드가 오류로 끝남 — 장비와 통신하지 않음: {crash}",
+                       code="INTERNAL_ERROR", level="error")
+            self._dead_loop(crash)
+            return
+
+    def _body(self) -> str:
+        """연결·요청 처리 본문. 정지로 끝나면 "", 예상 못 한 오류로 끝나면 그 내용."""
+        self._body_t0 = self.clock.monotonic()
         try:
             while not self._stop:
                 if not self.connected and self.clock.monotonic() >= self._next_attempt:
@@ -371,30 +422,25 @@ class Worker:
                 until = None if self.connected else self._next_attempt
                 req = self.queue.get(until, stop=lambda: self._stop)
                 if req is not None:
+                    self._executing = req
                     self._execute(req)
+                    self._executing = None
         except ClockClosed:                          # 시험이 가상 시계를 닫음 — 사건 없이 끝
             self.connected = False
             raise
-        except Exception as e:                       # 예상 못 한 오류 — 스레드가 끝난다. 알리고 남은 요청을 돌려준다
-            crash = "".join(traceback.format_exception_only(type(e), e)).strip()
+        except Exception as e:                       # 예상 못 한 오류 — 알리고(부른 쪽) 다시 시작하거나 죽은 worker 로
             _LOG.error("worker %s 스레드 오류", self.name, exc_info=True)
-        try:
-            if self.connected:
-                self.transport.close()
-        except Exception as e:
-            crash = crash or f"포트 닫기 오류: {e!r}"
-        self.connected = False
-        if crash:
-            with self.clock.cond:
-                self.crashed = crash
-                left = self.queue.drain(keep=lambda r: False)
-            self._emit("thread_exit", f"작업 스레드가 오류로 끝남 — 장비와 통신하지 않음: {crash}",
-                       code="INTERNAL_ERROR", level="error")
+            return "".join(traceback.format_exception_only(type(e), e)).strip()
+        return ""
+
+    def _dead_loop(self, crash: str) -> None:
+        """죽은 worker — 포트는 닫혔다. 남은·새 요청을 LINK_DOWN 으로 돌려준다(not_before 가 있으면 그 시각에). stop 까지."""
+        while not self._stop:
+            req = self.queue.get(None, stop=lambda: self._stop)
+            if req is None:
+                return
             now = self.clock.monotonic()
-            for r in left:
-                self._finish(Result(r, Status.LINK_DOWN, reason="LINK_DOWN", error=crash, started=now, finished=now))
-        else:
-            self._emit("thread_exit", "작업 스레드 끝남(정지)")
+            self._finish(Result(req, Status.LINK_DOWN, reason="LINK_DOWN", error=crash, started=now, finished=now))
 
     def _try_connect(self) -> None:
         try:
@@ -433,7 +479,7 @@ class Worker:
                     sess = Session(self.transport, self.clock.monotonic() + self.connect_init_timeout_s, cancel)
                     self.on_connect(sess)
             except Cancelled:
-                self.transport.reset_input()
+                self._reset_input()
             except (TransportError, ReadTimeout) as e:
                 self._disconnect(f"연결 초기화 실패: {e}")
             except Exception as e:             # 드라이버 초기화 오류(형식·되읽기 불일치 등) — 끊고 다시
@@ -445,11 +491,22 @@ class Worker:
                     self.clock.cond.notify_all()
 
     def _disconnect(self, why: str) -> None:
-        self.transport.close()
+        try:
+            self.transport.close()
+        except Exception as e:                       # 닫기 오류도 끊긴 것으로 — 다음 열기가 다시 시도한다
+            why = f"{why} (포트 닫기 오류: {e!r})"
         self.connected = False
         delay = self.backoff.on_failure()
         self._next_attempt = self.clock.monotonic() + delay
         self._emit("disconnected", f"{why} — {delay:g}s 뒤 재연결")
+
+    def _reset_input(self) -> None:
+        """예외 처리 안의 입력 비우기. 포트 오류(TransportError)면 끊고 재연결로 — 밖으로 내지 않는다(D453)."""
+        try:
+            self.transport.reset_input()
+        except TransportError as e:
+            if self.connected:
+                self._disconnect(f"입력 비우기 실패: {e}")
 
     def _execute(self, req: Request) -> None:
         now = self.clock.monotonic()
@@ -477,14 +534,14 @@ class Worker:
                 self.last_ok = self.clock.monotonic()
         except Cancelled:
             res.status, res.reason = Status.CANCELLED, "CANCELLED"
-            self.transport.reset_input()
+            self._reset_input()
         except ReadTimeout as e:
             res.status, res.reason, res.error = Status.TIMEOUT, "DEVICE_NO_RESPONSE", str(e)
-            self.transport.reset_input()
+            self._reset_input()
             if not self.suppressed():
                 self._streak += 1
                 self._emit("timeout", f"{req.name} 무응답 {self._streak}회")
-                if self._streak >= self.fail_streak:
+                if self._streak >= self.fail_streak and self.connected:
                     self._disconnect(f"무응답 {self._streak}회 연속")
         except TransportError as e:
             res.status, res.reason, res.error = Status.FAIL, "LINK_DOWN", str(e)
@@ -493,7 +550,7 @@ class Worker:
             res.status, res.error = Status.FAIL, repr(e)
             res.reason = ("COMMAND_BLOCKED" if isinstance(e, CommandBlocked)
                           else "VERIFY_MISMATCH" if isinstance(e, VerifyMismatch) else "DEVICE_REJECTED")
-            self.transport.reset_input()
+            self._reset_input()
         finally:
             with self.clock.cond:
                 self.inflight, self._cancel = None, None

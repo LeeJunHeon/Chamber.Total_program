@@ -201,7 +201,8 @@ def test_worker_thread_crash_sets_disconnected_and_returns_pending():
         w.submit(Request("write", lambda s: 1, on_done=got.append, name="after", not_before=c.monotonic() + 0.5))
     assert _done_in(c, lambda: bool(got))
     assert got[0].status is Status.LINK_DOWN and "worker 내부 버그" in got[0].error
-    assert not w.connected and w.stopped and "worker 내부 버그" in w.crashed
+    # 죽은 worker — 포트는 닫혔고 일하지 않는다. 스레드는 남은 not_before 요청을 그 시각에 돌려주려고 stop 까지 남는다(D454)
+    assert not w.connected and not w.running and not w.transport.is_open and "worker 내부 버그" in w.crashed
     ex = [e for e in evs if e.kind == "thread_exit"]
     assert len(ex) == 1 and ex[0].code == "INTERNAL_ERROR" and ex[0].level == "error"
     assert "작업 스레드가 오류로 끝남" in ex[0].detail

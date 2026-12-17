@@ -262,7 +262,10 @@ class ClockQueue:
                     return item
                 nb = self._next_not_before()
                 target = until if nb is None else (nb if until is None else min(until, nb))
-                got = self._clock.wait_until(target, lambda: stop() or self._ready_index() is not None)
+                # 기다리는 동안 다른 스레드가 더 이른 not_before 항목을 넣으면 깨어 기다릴 시각을 다시 정한다(D454) — 아니면
+                # 실제 시계는 최대 1 s 늦게, 가상 시계는 다른 참가자의 다음 시각까지 늦게 꺼낸다
+                got = self._clock.wait_until(target, lambda: stop() or self._ready_index() is not None
+                                             or self._next_not_before() != nb)
                 if not got and until is not None and self._clock.monotonic() >= until:
                     return None
 
