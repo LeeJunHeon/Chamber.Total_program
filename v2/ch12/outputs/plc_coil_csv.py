@@ -130,10 +130,13 @@ class PlcCoilCsv(Owned):
             self.appender.append_row(dt=ts, header=self.header, row=row)
             if self.appender.consume_switched_flag():
                 self._log("PLC COIL LOG: NAS write failed -> switched to LOCAL (keep-handle)")
+            self.fail_notice.ok()
         except Exception as e:
             self.stats["ok"] = max(0, self.stats["ok"] - 1)
             self.stats["write_failed"] += 1
-            self._log(f"PLC COIL LOG: write failed (ignored): {e!r}")
+            # v1 은 매 행 'PLC COIL LOG: write failed (ignored)' 로그 — v2 는 notice(처음·계속 60 s 마다·다시 됨, E908 — D456).
+            # 건수는 v1 처럼 요약 줄(write_failed)에도 남는다
+            self.fail_notice.fail(f"PLC COIL LOG write failed: {e!r}")
 
     def _emit_summary(self, now: float, plan: int, blocks: int) -> None:
         if (now - float(self._last_summary or 0.0)) < max(1.0, self.summary_s):

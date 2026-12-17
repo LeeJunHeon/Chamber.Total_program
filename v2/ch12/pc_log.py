@@ -54,6 +54,7 @@ class PcRunLog:
         self.paths = Paths(cfg)
         self._own_writer = writer is None
         self.writer = writer if writer is not None else QueueWriter("pc-runlog")
+        self.fail_notice = self.writer.notice_for("pc-runlog")     # 줄 쓰기 실패(삼킴) → 처음·계속 60 s 마다·다시 됨(D456)
         self.system_log = system_log if system_log is not None else SystemLog(cfg, writer=self.writer, now=now)
         self.now = now
         self._fp = None
@@ -101,8 +102,9 @@ class PcRunLog:
             fp.write(line + "\n")
             fp.flush()
             self.lines_written += 1
-        except Exception:
-            pass
+            self.fail_notice.ok()
+        except Exception as e:
+            self.fail_notice.fail(f"Plasma Cleaning 로그 쓰기 실패: {e!r}")
 
     def close(self) -> None:
         fp, self._fp = self._fp, None

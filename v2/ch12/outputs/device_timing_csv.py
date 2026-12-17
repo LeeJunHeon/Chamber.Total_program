@@ -100,9 +100,9 @@ class DeviceTimingCsv(Owned):
             if day != self._day:
                 self._day = day
                 self._prune(d, ts)
-        except Exception as e:
-            if self._log_fn:
-                self._log_fn(f"장비 응답 시간 CSV 기록 실패: {e!r}")
+            self.fail_notice.ok()
+        except Exception as e:                   # 매번 로그 대신 notice(처음·계속 60 s 마다·다시 됨, E908 — D456)
+            self.fail_notice.fail(f"장비 응답 시간 CSV 기록 실패: {e!r}")
 
     def _prune(self, d: Path, ts: datetime) -> None:
         keep = float(self.cfg.get("DEVICE_TIMING_RETENTION_DAYS", 14.0))

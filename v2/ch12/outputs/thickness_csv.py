@@ -7,6 +7,7 @@ v1 그대로
 - 새 파일(없거나 0바이트)만 utf-8-sig + 머리글, 이어 쓸 때는 utf-8, 매 행 flush, 날짜가 바뀌면 새 파일, 공정 끝나면 닫음.
   열기 실패면 LOCAL_FALLBACK_ROOT\\Thickness\\CH{n}('두께 기록 폴더(..)를 쓸 수 없어 .. 에 저장합니다'), 둘 다 실패·쓰기 실패면
   경고 1회 후 60 s 뒤 다시 엶.
+- v2(D456): 열기·쓰기 실패는 경고 1회와 별도로 notice(FailNotice — 처음·계속 60 s 마다·다시 됨, E908)로도 낸다.
 - 공정명 = process_name → Process_name → process_note(set_recording(True, 이름) — chamber_runtime.py:6756-6759).
 
 부르는 법
@@ -48,8 +49,9 @@ class ThicknessFile:
     """파일 부분(v1 ThicknessCsvLogger 와 같은 동작) — 쓰기 스레드 안에서만 쓴다."""
 
     def __init__(self, root: str, ch: int, fallback: Path, warn: Callable[[str], None],
-                 clock: Callable[[], float]) -> None:
+                 clock: Callable[[], float], notice: Any = None) -> None:
         self._root = str(root or "")
+        self._notice = notice                    # 열기·쓰기 실패 → notice.fail, 쓰기 성공 → notice.ok(D456)
         self._ch = int(ch)
         self._fallback = Path(fallback)
         self._warn_cb = warn
@@ -86,6 +88,8 @@ class ThicknessFile:
             except Exception as e:
                 if i == len(cands) - 1:
                     self._warn(f"두께 기록 CSV 를 열 수 없어 기록하지 않습니다(60초 뒤 재시도): {e!r}")
+                    if self._notice is not None:
+                        self._notice.fail(f"두께 기록 CSV 열기 실패: {e!r}")
                 continue
             if i > 0 and cands[0] != d:
                 self._warn(f"두께 기록 폴더({cands[0]})를 쓸 수 없어 {d} 에 저장합니다")
@@ -117,8 +121,12 @@ class ThicknessFile:
                 str(st.get("process_name") or ""),
             ])
             self._fp.flush()
+            if self._notice is not None:
+                self._notice.ok()
         except Exception as e:
             self._warn(f"두께 기록 CSV 쓰기 실패(60초 뒤 다시 엶): {e!r}")
+            if self._notice is not None:
+                self._notice.fail(f"두께 기록 CSV 쓰기 실패: {e!r}")
             self.close()
             self._retry_at = mono + REOPEN_RETRY_S
 
@@ -140,7 +148,7 @@ class ThicknessCsv(Owned):
         paths = Paths(cfg)
         self.monotonic = monotonic
         self.file = ThicknessFile(paths.thickness_root(self.ch), self.ch, paths.thickness_fallback(self.ch),
-                                  warn or (lambda m: None), monotonic)
+                                  warn or (lambda m: None), monotonic, notice=self.fail_notice)
         self.recording = False
         self.process_name = ""
 

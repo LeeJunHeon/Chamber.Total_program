@@ -85,6 +85,56 @@ class FailNotice:
             pass
 
 
+INTERNAL_ERROR_EVERY_S = 60.0   # 같은 곳·같은 예외 종류의 내부 오류 사건 묶음 간격(D455) — 1초 tick 마다 같은 오류가 쏟아지지 않게
+
+
+class ErrorThrottle:
+    """같은 곳·같은 예외 종류의 오류 사건 — 첫 번째만 바로, 그 뒤는 every_s 묶음(FailNotice 방식, D455).
+    hit(key, text): 지금 낼 글(첫 번째, 또는 묶음 시간이 지나 그동안 건수를 붙인 글) 또는 None(세기만 함).
+    due(): 묶음 시간이 지났는데 아직 내지 않은 건수가 있는 것 [(key, 글)] — 1초 tick 이 불러, 오류가 멈춰도 남은 건수를 낸다.
+    clock = 단조 시각 함수(가상 시계 시험)."""
+
+    def __init__(self, every_s: float = INTERNAL_ERROR_EVERY_S, clock: Callable[[], float] = time.monotonic,
+                 keep: int = 500) -> None:
+        self.every_s, self.clock, self.keep = float(every_s), clock, int(keep)
+        self._st: Dict[Any, list] = {}           # key → [마지막으로 낸 시각, 내지 않은 건수, 마지막 글]
+        self.total = 0
+        self.held = 0                            # 묶음에 넣어 바로 내지 않은 수
+        self._lk = threading.Lock()
+
+    def _batch(self, n: int, text: str) -> str:
+        return f"같은 오류 {n}건 더(지난 {self.every_s:g} s 묶음) — 마지막: {text}"
+
+    def hit(self, key: Any, text: str) -> Optional[str]:
+        now = self.clock()
+        with self._lk:
+            self.total += 1
+            st = self._st.get(key)
+            if st is None:
+                if len(self._st) >= self.keep:            # 키가 끝없이 늘지 않게 — 가장 오래 조용한 것부터 버린다
+                    old = min(self._st, key=lambda k: self._st[k][0])
+                    self._st.pop(old, None)
+                self._st[key] = [now, 0, text]
+                return text
+            st[2] = text
+            if now - st[0] < self.every_s:
+                st[1] += 1
+                self.held += 1
+                return None
+            n, st[0], st[1] = st[1] + 1, now, 0
+        return self._batch(n, text)
+
+    def due(self) -> List[tuple]:
+        now = self.clock()
+        out = []
+        with self._lk:
+            for key, st in self._st.items():
+                if st[1] and now - st[0] >= self.every_s:
+                    out.append((key, self._batch(st[1], st[2])))
+                    st[0], st[1] = now, 0
+        return out
+
+
 class ExportStopped(Exception):
     """프로그램이 끝나는 중이라 CSV 내보내기를 멈춤(.tmp 는 남고 다음 시작 때 처음부터)."""
 

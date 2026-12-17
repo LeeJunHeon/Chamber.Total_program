@@ -187,5 +187,7 @@ def test_engine_slot_order_fields_and_errors(tmp_path):
     assert e1.views[-1].seq == 3 and e1.views[-1].value("ch1.mfc.ar_on") is False
     assert r.internal_errors == 4 and len(rows) == 4                           # 엔진 오류 4번 — tick 은 계속
     errs = [e for e in r.events if e.code == "INTERNAL_ERROR"]
-    assert len(errs) == 4 and errs[0].source == "engine:bad" and errs[0].level == "error"
+    # 같은 곳·같은 예외 종류는 첫 번째만 바로, 나머지 3건은 60 s 묶음(D455 — 묶음 시험은 test_verify_fixes test_6_*)
+    assert len(errs) == 1 and errs[0].source == "engine:bad" and errs[0].level == "error"
+    assert r.err_throttle.held == 3
     assert r.unregister_engine("bad") is e2 and r.engine("ch1") is e1

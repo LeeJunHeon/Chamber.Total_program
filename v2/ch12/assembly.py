@@ -479,6 +479,7 @@ def build(system, cfg: Optional[Dict[str, Any]] = None, *, settings_dir: Optiona
         from v2.ch12.outputs.robot_csv import RobotCsv
         from v2.ch12.robot_api import client_process_to_emit
         asm.robot_csv = RobotCsv(c, writer=system.outputs.writer, start_worker=True)
+        system.watch_writer(asm.robot_csv.writer, "outputs")      # 쓰기 실패 → E908 사건(D456 — v1 출력 writer 와 같음)
         asm.robot_csv.set_event_sink(client_process_to_emit(system.emit))     # v1 _emit_client_process_card 자리(포털 카드)
         try:
             asm.robot_csv.startup_recover()

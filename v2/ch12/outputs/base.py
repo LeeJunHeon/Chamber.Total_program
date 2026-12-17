@@ -4,7 +4,9 @@
 - 쓰기 스레드: 넣은 순서대로 fn(*args) 를 부른다. 예외는 삼키고 errors 에 남긴다(기록 실패가 공정을 막지 않는다 — v1 도
   모든 기록 진입점이 예외를 삼켰다: util/log_hub.py·controller/data_logger.py:633-641·util/system_log.py:57-68).
   삼킨 실패·큐가 가득 차 버린 것은 notice(v2.common.recorder.FailNotice)로 사건을 낸다(처음·계속 60 s 마다·다시 됨 — 조립이
-  notify 를 붙인다: v1 출력 RowFeed → system.emit … E908).
+  notify 를 붙인다: system.watch_writer → system.emit … E908).
+- 출력 함수가 안에서 삼키는 쓰기 실패(v1 처럼 예외를 밖으로 내지 않는 것)는 notice_for(출력 이름)의 FailNotice 로 — 출력마다
+  따로 세고(한 출력의 실패가 다른 출력의 성공으로 '다시 됨'이 되지 않게), 알림은 이 writer 의 notice.notify 로 간다(D456).
 - flush(timeout): 큐가 다 쓰일 때까지(시험·종료용). stop(): 남은 것을 쓰고 끝낸다.
 - 여러 출력이 쓰기 스레드 하나를 같이 쓸 수 있다(조립에서 하나 만들어 나눠 줌). 따로 주지 않으면 자기 것을 만든다.
 
@@ -18,7 +20,7 @@ import queue
 import threading
 import time
 from datetime import datetime
-from typing import Any, Callable, Deque, Optional
+from typing import Any, Callable, Deque, Dict, Optional
 
 from v2.common.recorder import FailNotice
 
@@ -41,9 +43,18 @@ class QueueWriter:
         self.done = 0
         self.errors: Deque[str] = collections.deque(maxlen=ERRORS_KEEP)
         self.notice = FailNotice(f"기록 출력({name})")
+        self._notices: Dict[str, FailNotice] = {}
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._loop, name=f"out-{name}", daemon=True)
         self._thread.start()
+
+    def notice_for(self, label: str) -> FailNotice:
+        """출력 하나가 안에서 삼키는 쓰기 실패 알림(처음·계속 60 s 마다·다시 됨). 알림은 보낼 때 이 writer 의 notice.notify 로."""
+        n = self._notices.get(label)
+        if n is None:
+            n = self._notices[label] = FailNotice(f"기록 출력({label})")
+            n.notify = lambda kind, text, level: self.notice._send(kind, text, level)
+        return n
 
     def put(self, fn: Callable[..., Any], *args: Any) -> bool:
         if self._stop.is_set():
@@ -110,6 +121,7 @@ class Owned:
     def __init__(self, writer: Optional[QueueWriter], name: str) -> None:
         self._own_writer = writer is None
         self.writer = writer if writer is not None else QueueWriter(name)
+        self.fail_notice = self.writer.notice_for(name)      # 안에서 삼키는 쓰기 실패(D456)
 
     def flush(self, timeout_s: float = 10.0) -> bool:
         return self.writer.flush(timeout_s)

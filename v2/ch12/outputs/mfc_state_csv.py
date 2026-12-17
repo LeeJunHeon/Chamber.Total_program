@@ -55,9 +55,9 @@ class MfcStateCsv(Owned):
             app.append_row(dt=ts, header=HEADER, row=line)
             if app.consume_switched_flag() and self._log_fn:
                 self._log_fn(f"{ch.upper()} MFC 상태 CSV: 폴더에 쓸 수 없어 폴백으로 전환")
-        except Exception as e:
-            if self._log_fn:
-                self._log_fn(f"{ch.upper()} MFC 상태 CSV 기록 실패: {e!r}")
+            self.fail_notice.ok()
+        except Exception as e:                   # 매 행 로그 대신 notice(처음·계속 60 s 마다·다시 됨, E908 — D456)
+            self.fail_notice.fail(f"{ch.upper()} MFC 상태 CSV 기록 실패: {e!r}")
 
     def stop(self) -> None:
         for a in self._apps.values():

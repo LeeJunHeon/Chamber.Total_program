@@ -888,6 +888,9 @@ def attach(system, *, run_state: Optional[RunState] = None, chamber_busy: Option
                     camera=system.camera, camera_share=system.shared.camera)
     eng = PlasmaCleaning(system.clock, system.cfg, dev, run_state=rs, chamber_busy=chamber_busy, host_log=host_log,
                          on_event=system._ev_for("pc"))
+    watch = getattr(system, "watch_writer", None)          # PC 로그 쓰기 실패 → E908 사건(D456)
+    if watch is not None:
+        watch(eng.run_log.writer, "outputs")
     system.event_listeners.append(eng.on_system_event)
     system.register_engine(name, eng)
     return eng

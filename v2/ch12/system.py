@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import collections
 import datetime as _dt
+import re
 import threading
 import time
 from collections import ChainMap
@@ -38,7 +39,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from v2.common.config_store import ConfigStore
 from v2.common.mode import RunMode, policy
-from v2.common.recorder import Recorder
+from v2.common.recorder import INTERNAL_ERROR_EVERY_S, ErrorThrottle, Recorder
 from v2.common.snapshot_bus import SnapshotBus, Source, TickLoop, iso_local
 from v2.common.transport import TcpTransport, Transport
 from v2.common.worker import Result, Status, Worker
@@ -61,6 +62,19 @@ WARN_KINDS = frozenset({"disconnected", "connect_failed", "long_outage", "timeou
                         "command_failed", "target_failed", "power_off_failed"})   # 사유 코드가 없어도 warn 으로 기록
 SIM_LINK_CFG = {"OES_WORKER_FAKE": True, "RGA_WORKER_FAKE": True}     # sim: 워커는 가짜 DLL·가짜 RGA 로(실제 프로세스)
 TRANSIENT_KINDS = frozenset({"spectrum"})   # 화면 전용(OES 스펙트럼 0.5 s) — 링 버퍼·기록(events 표)에 넣지 않고 구독자(허브)에게만
+
+
+# 내부 오류 묶음 키의 '예외 종류' — repr(e) 가 들어간 글에서 찾는다(못 찾으면 글 그대로 — 같은 글만 묶임)
+_EXC_RE = re.compile(r"\b([A-Z][A-Za-z0-9_]*(?:Error|Exception|Exit|Interrupt|Warning|Closed|Timeout|Mismatch|Blocked|"
+                     r"Rejected|Cancelled|Iteration|Deadlock))\b")
+
+
+def _err_key(e: Any) -> str:
+    """같은 곳(사건 출처·종류에 더해 장비 콜백 자리·안전 규칙) + 같은 예외 종류."""
+    ev = getattr(e, "event", None)
+    where = getattr(ev, "key", None) or getattr(ev, "rule", None) or ""
+    m = _EXC_RE.search(str(getattr(e, "detail", "") or ""))
+    return f"{where}|{m.group(1) if m else str(getattr(e, 'detail', ''))[:200]}"
 
 
 @dataclass(frozen=True)
@@ -250,6 +264,9 @@ class Ch12System:
         self.engines: Dict[str, Any] = {}
         self.safety = None                                                   # 4단계(안전 규칙) — on_row(view)
         self.internal_errors = 0
+        # 내부 오류 사건(code INTERNAL_ERROR) — 같은 곳·같은 예외 종류는 첫 번째만 바로, 그 뒤 60 s 묶음(D455). 작업 스레드 끝은 늘 냄
+        self.err_throttle = ErrorThrottle(INTERNAL_ERROR_EVERY_S, clock.monotonic)
+        self._err_src: Dict[Any, tuple] = {}     # 묶음 키 → (source, kind) — 묶음 글을 낼 곳
         self.unknown_fields: set = set()
         self.recorder: Optional[Recorder] = None
         self._t0 = clock.monotonic()
@@ -374,13 +391,11 @@ class Ch12System:
                                                                              level="warn", code="SELFWATCH"),
                                on_turbo=self._turbo_event)
         # 1초 기록·v1 출력 쓰기 실패 → 사건(E908 디스크 쓰기 실패 — 처음·계속 60 s 마다·다시 됨, 쓰기 스레드에서)
-        self.recorder.notice.notify = lambda kind, text, level: self.emit(
-            "recorder", kind, text, level=level, code="E908" if kind == "write_failed" else None)
-        self.outputs.writer.notice.notify = lambda kind, text, level: self.emit(
-            "outputs", kind, text, level=level, code="E908" if kind == "write_failed" else None)
+        self.watch_writer(self.recorder, "recorder")
+        self.watch_writer(self.outputs.writer, "outputs")
         self._scenario_hook = scenario_hook
         self.loop = TickLoop(clock, self.bus, [self.recorder.put_row, self._safety_row, self._on_row],
-                             tick_hooks=[self._tick], extra_fn=self._extra, call=self._call)
+                             tick_hooks=[self._tick], extra_fn=self._extra, call=self._call, on_no_row=self._no_row)
         for name in ("jitters", "close_lags"):
             setattr(self.loop, name, collections.deque(maxlen=rt.tick_stats))
         self.started = False
@@ -420,6 +435,7 @@ class Ch12System:
 
     # ───────── 1초 tick ─────────
     def _tick(self, t) -> None:
+        self._call("internal_error", self._flush_errors)
         self._call("plc", self.plc.on_tick, t)
         for n, e in list(self.engines.items()):
             f = getattr(e, "on_tick_start", None)
@@ -449,6 +465,12 @@ class Ch12System:
     def _safety_row(self, row) -> None:
         if self.safety is not None:
             self._call("safety", self.safety.on_row, SF.RowView(row))
+
+    def _no_row(self, t) -> None:
+        """이번 tick 에 1초 행이 만들어지지 않음(행 닫기 오류) — 안전 규칙이 연속 시간을 센다(S37 과 같게, D455)."""
+        f = getattr(self.safety, "on_missing_row", None)
+        if f is not None:
+            self._call("safety", f)
 
     def _on_row(self, row) -> None:
         view = SF.RowView(row)
@@ -505,7 +527,33 @@ class Ch12System:
         """엔진·조립이 내는 이벤트(드라이버 이벤트와 같은 길)."""
         self._log(Logged(self.clock.wall(), source, kind, detail, reason, code, level, event))
 
+    def watch_writer(self, writer: Any, source: str = "outputs") -> None:
+        """기록 쓰기(QueueWriter·Recorder — .notice = FailNotice)의 쓰기 실패를 사건으로: write_failed(E908 — 처음·계속 60 s 마다)·
+        write_recovered. 출력이 안에서 삼키는 실패(notice_for)도 같은 길. 이미 붙었으면 그대로(같은 쓰기 스레드를 나눠 쓰는 출력)."""
+        n = getattr(writer, "notice", None)
+        if n is None or getattr(n, "notify", None) is not None:
+            return
+        n.notify = lambda kind, text, level: self.emit(
+            source, kind, text, level=level, code="E908" if kind == "write_failed" else None)
+
     def _log(self, e: Logged) -> None:
+        if e.code == "INTERNAL_ERROR" and e.kind != "thread_exit":     # 같은 곳·같은 예외 종류는 60 s 묶음(D455)
+            key = (e.source, e.kind, _err_key(e))
+            text = self.err_throttle.hit(key, e.detail)
+            if text is None:
+                return
+            self._err_src[key] = (e.source, e.kind, e.level)
+            if text != e.detail:
+                e = Logged(e.t_wall, e.source, e.kind, text, e.reason, e.code, e.level, e.event)
+        self._log_now(e)
+
+    def _flush_errors(self) -> None:
+        """묶음 시간이 지난 내부 오류의 남은 건수를 사건으로(1초 tick)."""
+        for key, text in self.err_throttle.due():
+            src, kind, level = self._err_src.get(key, (key[0], key[1], "error"))
+            self._log_now(Logged(self.clock.wall(), src, kind, text, None, "INTERNAL_ERROR", level, None))
+
+    def _log_now(self, e: Logged) -> None:
         if e.kind in TRANSIENT_KINDS:                 # 화면 그래프 값 — 허브가 state 에 마지막 것만 둔다
             for f in list(self.event_listeners):
                 try:

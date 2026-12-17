@@ -526,4 +526,25 @@ ITEMS = [
               "v2/tests/test_verify_fixes.py::test_5_rf_rampdown_and_zero_retry_on_dead_plc_worker_end_with_warning; "
               "v2/tests/test_safety_fixes.py::test_worker_thread_crash_sets_disconnected_and_returns_pending",
          status="done", note="D454"),
+    dict(id="SYNC-603", area="sync",
+         desc="INTERNAL_ERROR 사건 같은 곳·같은 예외 종류 60 s 묶음(thread_exit 은 늘), 1초 행이 S37 한도 동안 안 만들어지면 S37 처럼 "
+              "TICK_ROW_LOST 중단",
+         v1="(v1 은 예외를 로그로만 — 묶음·행 끊김 판정 없음)",
+         v2="v2/common/recorder.py; v2/ch12/system.py; v2/common/snapshot_bus.py; v2/ch12/safety.py",
+         test="v2/tests/test_verify_fixes.py::test_6_error_throttle_first_now_then_60s_batch; "
+              "v2/tests/test_verify_fixes.py::test_6_system_internal_error_same_place_same_type_batched; "
+              "v2/tests/test_verify_fixes.py::test_6_worker_callback_errors_batched_by_place_and_thread_exit_always; "
+              "v2/tests/test_verify_fixes.py::test_6_worker_result_callback_key_ignores_values; "
+              "v2/tests/test_verify_fixes.py::test_6_missing_rows_for_s37_limit_abort_powered_process_only; "
+              "v2/tests/test_verify_fixes.py::test_6_missing_rows_zero_limits_is_off; "
+              "v2/tests/test_verify_fixes.py::test_6_full_rig_row_close_error_aborts_like_s37",
+         status="done", note="D455"),
+    dict(id="SYNC-604", area="sync",
+         desc="E908 쓰기 실패 알림 — 공정·PC·TSP·로봇 기록 writer 연결, v1 형식 출력이 삼키는 실패도 출력마다 notice(매 행 로그 대신)",
+         v1="lib/plc_coil_logger.py·lib/thickness_logger.py 등(v1 은 매 행 로그 또는 1회 경고)",
+         v2="v2/ch12/system.py; v2/ch12/outputs/base.py; v2/ch12/outputs/*.py; v2/ch12/pc_log.py",
+         test="v2/tests/test_verify_fixes.py::test_7_writers_of_process_pc_tsp_robot_have_e908_notice; "
+              "v2/tests/test_verify_fixes.py::test_7_plc_coil_and_mfc_state_swallowed_failures_go_to_notice_not_every_row_log; "
+              "v2/tests/test_verify_fixes.py::test_7_device_timing_heater_thickness_process_txt_notice",
+         status="done", note="D456"),
 ]

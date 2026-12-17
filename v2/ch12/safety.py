@@ -19,6 +19,9 @@ S37 통신 끊김 공정 중단(v1 에 없음 — 사용자 결정 2026-11-26): 
   전원 켜기 단계(POWER_ON_ACTIONS)를 시작한 뒤·정지 순서 전(power_armed)에만 PLC ≥ PLC_COMM_LOSS_ABORT_SEC 또는 그 챔버 MFC ≥
   MFC_COMM_LOSS_ABORT_SEC 면 경고 사건 1번 + engine.abort(PLC_COMM_LOST·MFC_COMM_LOST) — 지금 abort 경로(정지 순서) 그대로.
   Plasma Cleaning 은 PC RF 가 켜진 동안(pc_armed) 같은 규칙(PC 가 쓰는 챔버 MFC) → pc.abort. 0 = 끔.
+  1초 행 끊김(D455): 행 닫기 오류로 1초 행이 연속으로 만들어지지 않으면(on_missing_row — 마지막 행부터의 시간) S37 한도(PLC·MFC 중
+  작은 것, 0 은 빼고) 이상에서 같은 판정 구간의 공정·PC 를 경고 사건 1번(S37 TICK_ROW_LOST) + abort(TICK_ROW_LOST) — 행이 없으면
+  on_row 가 불리지 않아 통신 끊김도 셀 수 없다.
 S39 펄스 전원 통신 끊김 중단(v1 에 없음 — 사용자 결정 2026-11-27, P · S37 과 같은 방식): comm_track 이 chN.rfpulse·chN.dcpulse 의
   '정상으로 읽히지 않은 시간'도 센다(쓰지 않는 펄스 장비 — 포트를 잡지 않아 off 품질 — 는 0). 챔버 공정이 그 전원의 출력을 켠 뒤
   (RF_PULSE_START·DC_PULSE_START 단계 시작)·정지 순서 전에만 RFPULSE_COMM_LOSS_ABORT_SEC·DCPULSE_COMM_LOSS_ABORT_SEC 이상이면 경고 사건
@@ -126,6 +129,7 @@ class Ch12Safety:
         self.comm_lost_s: Dict[str, float] = {k: 0.0 for k in COMM_DEVS}   # S37 — 정상으로 읽히지 않은 시간(s)
         self._comm_prev_t: Optional[float] = None
         self._comm_fired: Dict[str, str] = {}      # 대상(ch1·ch2·pc) → 사유 — 판정 구간마다 한 번
+        self._row_t: Optional[float] = None        # 마지막 1초 행 시각(행 끊김 — on_missing_row)
         self._plc_was_down = False                 # S38 — PLC 링크가 끊긴 행을 봄
         self.pulse_off_pending: Dict[tuple, dict] = {}   # S40 — (챔버, 종류) → {code, sending} — S39 로 멈춘 펄스 전원
 
@@ -206,6 +210,7 @@ class Ch12Safety:
 
     # ───────── 1초 행 ─────────
     def on_row(self, view) -> None:
+        self._row_t = self.clock.monotonic()
         self.comm_track(view)
         if not self.first_done and view.q("plc") in FRESH:
             self.first_done = True
@@ -312,6 +317,34 @@ class Ch12Safety:
                     eng.abort(code)
                 else:
                     eng.abort(code, detail, source="SAFETY")
+            except Exception as ex:
+                self._emit("error", "S37", "INTERNAL_ERROR", f"{who}: {ex!r}", "error")
+
+    def on_missing_row(self) -> None:
+        """이번 tick 에 1초 행이 없음(행 닫기 오류) — 마지막 행부터의 시간이 S37 한도 이상이면 전원을 켠 공정·PC 를 멈춘다(머리말)."""
+        now = self.clock.monotonic()
+        if self._row_t is None:                     # 처음부터 행이 없음 — 이 tick 부터 센다
+            self._row_t = now
+        lims = [x for x in (self._comm_limit("PLC_COMM_LOSS_ABORT_SEC"), self._comm_limit("MFC_COMM_LOSS_ABORT_SEC")) if x > 0]
+        secs = now - self._row_t
+        if not lims or secs < min(lims):
+            return
+        lim = min(lims)
+        targets = [(ch, e) for ch, e in self.proc.items() if e is not None and power_armed(e)]
+        if self.pc is not None and self.pc_armed():
+            targets.append(("pc", self.pc))
+        for key, eng in targets:
+            if key in self._comm_fired:
+                continue
+            self._comm_fired[key] = "TICK_ROW_LOST"
+            who = "Plasma Cleaning" if key == "pc" else key.upper()
+            detail = f"{who} · 1초 기록 행이 {secs:.0f} s 동안 만들어지지 않아 공정을 멈춥니다(기준 {lim:g} s)"
+            self._emit("fired", "S37", "TICK_ROW_LOST", detail, "warn")
+            try:
+                if key == "pc":
+                    eng.abort("TICK_ROW_LOST")
+                else:
+                    eng.abort("TICK_ROW_LOST", detail, source="SAFETY")
             except Exception as ex:
                 self._emit("error", "S37", "INTERNAL_ERROR", f"{who}: {ex!r}", "error")
 

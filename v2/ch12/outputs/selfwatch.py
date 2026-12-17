@@ -194,8 +194,9 @@ class SelfWatchLog(Owned):
             d.mkdir(parents=True, exist_ok=True)
             p = d / f"dump_{stamp}.txt"
             p.write_text(dump_text(reasons, s), encoding="utf-8")
-        except Exception:
+        except Exception as e:
             p = None
+            self.fail_notice.fail(f"selfwatch 덤프 쓰기 실패: {e!r}")      # D456
         name = p.name if p else "(덤프 실패)"
         if self._log_fn:
             try:

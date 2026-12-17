@@ -556,6 +556,9 @@ def attach(system, run_state, name: str = "tsp", settings_dir=None, schedule: bo
     from v2.ch12.tsp_schedule import TspSchedule
     eng = TspEngine(system.clock, system.cfg, system.tsp, system.shared.tsp_ig, run_state,
                     on_event=system._ev_for("engine:tsp"), writer=system.outputs.writer)
+    watch = getattr(system, "watch_writer", None)          # TSP 로그 쓰기 실패 → E908 사건(D456 — 보통 v1 출력 writer 와 같음)
+    if watch is not None:
+        watch(eng.txt.writer, "outputs")
     system.register_engine(name, eng)
     if schedule:
         store = getattr(system, "store", None)

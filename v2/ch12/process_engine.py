@@ -78,6 +78,9 @@ class ProcessEngine(AdjustMixin, GasStepMixin, MonitorTargetMixin, PF.PreflightM
         self.log_lines: "collections.deque[str]" = collections.deque(maxlen=5000)
         now = lambda: datetime.fromtimestamp(self.clock.wall())          # noqa: E731
         self.writer = QueueWriter(f"proc-{chamber}")
+        watch = getattr(system, "watch_writer", None)      # 공정 로그·CSV 쓰기 실패 → E908 사건(D456)
+        if watch is not None:
+            watch(self.writer, "outputs")
         self.txt = ProcessTxtLog(self.n, self.cfg, writer=self.writer, now=now, on_ui=self.log_lines.append)
         self.stats = RunStats(now=now)
         self.calib = CalibCsv(self.n, self.cfg, thickness_columns=self.caps.thickness, writer=self.writer,

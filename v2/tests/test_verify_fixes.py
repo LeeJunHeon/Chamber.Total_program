@@ -7,13 +7,24 @@
    상시 worker(restart_on_crash)는 본문이 오류로 끝나면 매번 error 사건 + 백오프 뒤 다시 시작.
 5. 죽은 worker 는 not_before 가 있는 요청을 그 시각에 LINK_DOWN 으로 돌려준다 — RF 정지 램프·ZeroThenOff 재시도가 동기 재귀로
    끊기지 않고 끝까지 가서 출력 OFF 미확인 경고(power_off_failed)를 낸다.
+6. INTERNAL_ERROR 사건은 같은 곳·같은 예외 종류별로 첫 번째만 바로, 그 뒤 60 s 묶음. 작업 스레드 끝(thread_exit)은 늘 낸다.
+   1초 행이 S37 한도 동안 연속으로 만들어지지 않으면 S37 과 같게 전원을 켠 공정을 멈춘다(TICK_ROW_LOST).
+7. 쓰기 실패 알림(E908)이 공정 로그(proc-chN)·PC 로그·TSP·로봇 CSV writer 에도 붙고, v1 형식 출력이 안에서 삼키는 실패도
+   출력마다 notice(처음·계속 60 s 마다·다시 됨)로 — 매 행 로그 대신.
 """
 from __future__ import annotations
 
+from pathlib import Path
+from types import SimpleNamespace as NS
+
 from v2.common.clock import VirtualClock
+from v2.common.commands import Source
+from v2.common.recorder import ErrorThrottle
 from v2.common.simdev import LineDevice
 from v2.common.transport import ReadTimeout, SimTransport, TransportError
-from v2.common.worker import Request, Result, Status, Worker
+from v2.common.worker import Request, Result, Status, Worker, WorkerEvent
+from v2.ch12.outputs.base import QueueWriter
+from v2.ch12.safety import Ch12Safety
 from v2.tests import proc_rig as R
 from v2.tests import test_rf_power_guards as G
 
@@ -330,3 +341,324 @@ def test_5_rf_rampdown_and_zero_retry_on_dead_plc_worker_end_with_warning():
     assert not [e for e in evs if e.kind == "internal_error"]              # 재귀 오류가 콜백 오류로 삼켜지지 않음
     w.stop()
     c.close()
+
+
+# ───────────── 6. 내부 오류 묶음·1초 행 끊김 ─────────────
+def test_6_error_throttle_first_now_then_60s_batch():
+    t = [0.0]
+    th = ErrorThrottle(60.0, lambda: t[0])
+    assert th.hit(("a", "ValueError"), "x1") == "x1"
+    assert th.hit(("b", "ValueError"), "y1") == "y1"                 # 다른 곳 — 바로
+    assert th.hit(("a", "KeyError"), "k1") == "k1"                   # 다른 예외 종류 — 바로
+    for i in range(5):
+        t[0] += 1.0
+        assert th.hit(("a", "ValueError"), f"x{i + 2}") is None
+    assert th.due() == []
+    t[0] = 60.0
+    assert th.due() == [(("a", "ValueError"), "같은 오류 5건 더(지난 60 s 묶음) — 마지막: x6")]
+    assert th.due() == []                                             # 낸 뒤에는 다시 묶음 시간
+    t[0] = 61.0
+    assert th.hit(("a", "ValueError"), "x7") is None
+    t[0] = 120.0
+    assert th.hit(("a", "ValueError"), "x8") == "같은 오류 2건 더(지난 60 s 묶음) — 마지막: x8"
+    assert th.total == 10 and th.held == 6
+
+
+class _BadTick:
+    """1초 tick 마다 예외 — 10번째는 다른 종류."""
+
+    def __init__(self):
+        self.n = 0
+
+    def on_tick_start(self, t):
+        self.n += 1
+        if self.n == 10:
+            raise KeyError("다른 종류")
+        raise ValueError(f"틱 버그 {self.n}")
+
+
+def test_6_system_internal_error_same_place_same_type_batched(tmp_path):
+    rig = R.make(tmp_path, chambers=())
+    bad = _BadTick()
+    rig.register_engine("bad", bad)
+    R.run(rig, lambda: bad.n >= 130, max_ticks=200)
+    ev = [e.detail for e in rig.events if e.kind == "internal_error" and e.source == "engine:bad"]
+    assert len(ev) == 4, ev
+    assert ev[0] == "ValueError('틱 버그 1')" and ev[1] == "KeyError('다른 종류')"
+    assert ev[2].startswith("같은 오류 58건 더(지난 60 s 묶음) — 마지막: ValueError(")      # 2~60번째(10번째 빼고)
+    assert ev[3].startswith("같은 오류 60건 더(지난 60 s 묶음) — 마지막: ValueError(")
+    assert rig.internal_errors >= 130                                  # 세기는 모두
+
+
+def test_6_worker_callback_errors_batched_by_place_and_thread_exit_always(tmp_path):
+    rig = R.make(tmp_path, chambers=())
+    on = rig._ev_for("plc")
+    for i in range(3):
+        on(WorkerEvent("plc", "internal_error", f"plc:x#{i} 결과 콜백 오류: ValueError('{i}')", 0.0, "INTERNAL_ERROR",
+                       "error", "on_done:plc:x##:ValueError"))
+    on(WorkerEvent("plc", "internal_error", "plc:y 결과 콜백 오류: ValueError('a')", 0.0, "INTERNAL_ERROR", "error",
+                   "on_done:plc:y:ValueError"))
+    for i in range(2):
+        on(WorkerEvent("plc", "thread_exit", f"작업 스레드가 오류로 끝남({i + 1}번째)", 0.0, "INTERNAL_ERROR", "error"))
+    ie = [e.detail for e in rig.events if e.source == "plc" and e.kind == "internal_error"]
+    assert ie == ["plc:x#0 결과 콜백 오류: ValueError('0')", "plc:y 결과 콜백 오류: ValueError('a')"]
+    assert len([e for e in rig.events if e.source == "plc" and e.kind == "thread_exit"]) == 2
+
+
+def test_6_worker_result_callback_key_ignores_values():
+    evs = []
+    c, w = _vw(evs)
+
+    def bad(res):
+        raise ValueError("받는 쪽 버그")
+    for v in (1.5, 22.0):
+        w.submit(Request("write", lambda s: 1, on_done=bad, name=f"plc:ch2.rf:rf_write={v}"))
+    assert _wait(c, lambda: len([e for e in evs if e.kind == "internal_error"]) == 2)
+    keys = {e.key for e in evs if e.kind == "internal_error"}
+    assert keys == {"on_done:plc:ch#.rf:rf_write=#:ValueError"}
+    w.stop()
+    c.close()
+
+
+class _Clk:
+    def __init__(self):
+        self.t = 0.0
+
+    def monotonic(self):
+        return self.t
+
+    def wall(self):
+        return 1_760_000_000.0 + self.t
+
+
+class _Eng:
+    def __init__(self, armed=True):
+        self.runner = NS(is_running=True, shutdown=False, failed=False, stop_requested=False,
+                         trace=[(0.0, 5, "RF_PULSE_START", "RF Pulse 설정 및 ON", False)] if armed else
+                         [(0.0, 1, "MFC_CMD", "Ch1(AR) Flow Off", False)])
+        self.aborts = []
+        self.busy = True
+
+    def abort(self, code, detail="", source="SAFETY"):
+        self.aborts.append((code, detail))
+        self.runner.failed = True
+
+
+def _fake_sys(cfg):
+    s = NS(clock=_Clk(), cfg=dict(cfg), policy=NS(device_writes=True), emitted=[],
+           plc=NS(worker=NS(connected=True)), mfc={"ch1": NS(worker=NS(connected=True)), "ch2": NS(worker=NS(connected=True))},
+           rf={"ch2": None, "pc": None}, dc={1: None, 2: None})
+    s.emit = lambda *a, **k: s.emitted.append((a, k))
+    return s
+
+
+def test_6_missing_rows_for_s37_limit_abort_powered_process_only():
+    from v2.ch12 import snapshot_fields as SF
+    s = _fake_sys({"PLC_COMM_LOSS_ABORT_SEC": 15.0, "MFC_COMM_LOSS_ABORT_SEC": 30.0})
+    e1, e2 = _Eng(armed=True), _Eng(armed=False)
+    sf = Ch12Safety(s, {"ch1": e1, "ch2": e2})
+    for _ in range(3):
+        s.clock.t += 1.0
+        sf.on_row(SF.RowView({"plc.q": "ok", "ch1.mfc.q": "ok", "ch2.mfc.q": "ok"}))
+    for _ in range(14):                                       # 마지막 행부터 14 s — 아직
+        s.clock.t += 1.0
+        sf.on_missing_row()
+    assert e1.aborts == [] and not [e for e in sf.events if e.rule == "S37"]
+    s.clock.t += 1.0
+    sf.on_missing_row()                                       # 15 s — S37 한도(PLC 15·MFC 30 중 작은 것)
+    assert [c for c, _ in e1.aborts] == ["TICK_ROW_LOST"] and e2.aborts == []      # 전원 켜기 전 공정은 그대로
+    ev = [(e.kind, e.code, e.level) for e in sf.events if e.rule == "S37"]
+    assert ev == [("fired", "TICK_ROW_LOST", "warn")]
+    assert "1초 기록 행이 15 s 동안 만들어지지 않아" in e1.aborts[0][1]
+    for _ in range(5):
+        s.clock.t += 1.0
+        sf.on_missing_row()
+    assert len(e1.aborts) == 1                                # 판정 구간마다 한 번
+
+
+def test_6_missing_rows_zero_limits_is_off():
+    s = _fake_sys({"PLC_COMM_LOSS_ABORT_SEC": 0.0, "MFC_COMM_LOSS_ABORT_SEC": 0.0})
+    e1 = _Eng()
+    sf = Ch12Safety(s, {"ch1": e1})
+    for _ in range(100):
+        s.clock.t += 1.0
+        sf.on_missing_row()
+    assert e1.aborts == []
+
+
+def test_6_full_rig_row_close_error_aborts_like_s37(tmp_path):
+    c = VirtualClock(start_wall=1_760_000_000.0)
+    c.register()
+    from v2.ch12.sim.rig import Ch12FullRig
+    rig = Ch12FullRig(c, Path(tmp_path), cfg={"CAMERA_MIN_FREE_GB": 0.0, "PLC_COMM_LOSS_ABORT_SEC": 8.0},
+                      robot_api=False)
+    try:
+        assert rig.start()
+        rig.loop.run(20)
+        S = rig.sims
+        row = {"Process_name": "ROWS", "base_pressure": "7.00E-06", "working_pressure": "2", "Ar": "T", "Ar_flow": "20",
+               "shutter_delay": "0.1", "process_time": "5", "main_shutter": "T", "use_dc_power": "T", "dc_power": "100",
+               "gun1": "T"}
+        assert rig.command("RECIPE_LOAD", {"ch": 2, "rows": [row], "name": "rows"}, source=Source.WEB).ok
+        assert rig.command("PROCESS_START", {"ch": 2}, source=Source.WEB).ok
+        for _ in range(900):
+            rig.loop.run(1)
+            if S["plc"].out_w[0] > 1.0:
+                break
+        rig.loop.run(3)
+        assert S["plc"].out_w[0] > 1.0
+        orig = rig.bus.close
+
+        def broken(t, extra):
+            raise RuntimeError("행 닫기 버그")
+        rig.bus.close = broken
+        t0 = c.monotonic()
+        fired = None
+        for _ in range(30):
+            rig.loop.run(1)
+            if [e for e in rig.safety.events if e.rule == "S37" and e.code == "TICK_ROW_LOST"]:
+                fired = c.monotonic()
+                break
+        assert fired is not None and 7.0 <= fired - t0 <= 10.0
+        rig.bus.close = orig                                    # 행이 돌아오면 정지 순서가 끝까지
+        for _ in range(120):
+            rig.loop.run(1)
+            if [e for e in rig.events if e.kind == "run_end"]:
+                break
+        ends = [e for e in rig.events if e.kind == "run_end"]
+        assert ends and ends[-1].code == "TICK_ROW_LOST"
+        ie = [e for e in rig.events if e.kind == "internal_error" and e.source == "snapshot_bus.close"]
+        assert len(ie) == 1                                     # 매초 같은 오류는 묶음(D455)
+        assert rig.loop.no_rows >= 7
+    finally:
+        rig.stop()
+        c.close()
+
+
+# ───────────── 7. 쓰기 실패 알림(E908) ─────────────
+def test_7_writers_of_process_pc_tsp_robot_have_e908_notice(tmp_path):
+    c = VirtualClock(start_wall=1_760_000_000.0)
+    c.register()
+    from v2.ch12.sim.rig import Ch12FullRig
+    rig = Ch12FullRig(c, Path(tmp_path), cfg={"CAMERA_MIN_FREE_GB": 0.0}, robot_api=False)
+    try:
+        asm = rig.engines["assembly"]
+        writers = {"proc.ch1": rig.engines["proc.ch1"].writer, "proc.ch2": rig.engines["proc.ch2"].writer,
+                   "pc": rig.engines["pc"].run_log.writer, "tsp": rig.engines["tsp"].txt.writer}
+        if getattr(asm, "robot_csv", None) is not None:
+            writers["robot"] = asm.robot_csv.writer
+        assert all(w.notice.notify is not None for w in writers.values()), writers
+        for name, w in writers.items():
+            w.notice.fail("시험 실패")
+        got = [e for e in rig.events if e.kind == "write_failed"]
+        assert len(got) >= 3 and all(e.code == "E908" and e.source == "outputs" for e in got)
+        assert {"기록 출력(proc-ch1) 쓰기 실패: 시험 실패", "기록 출력(proc-ch2) 쓰기 실패: 시험 실패",
+                "기록 출력(pc-runlog) 쓰기 실패: 시험 실패"} <= {e.detail for e in got}
+    finally:
+        rig.stop()
+        c.close()
+
+
+class _FailingApp:
+    def __init__(self):
+        self.fail = True
+        self.rows = []
+        self.current_path = None
+
+    def append_row(self, dt=None, header=None, row=None):
+        if self.fail:
+            raise OSError("디스크")
+        self.rows.append(row)
+
+    def consume_switched_flag(self):
+        return False
+
+    def close(self):
+        pass
+
+
+def _notes(w):
+    got = []
+    w.notice.notify = lambda kind, text, level: got.append((kind, text, level))
+    return got
+
+
+def test_7_plc_coil_and_mfc_state_swallowed_failures_go_to_notice_not_every_row_log(tmp_path):
+    from datetime import datetime
+    from v2.ch12.outputs.mfc_state_csv import MfcStateCsv
+    from v2.ch12.outputs.plc_coil_csv import PlcCoilCsv
+    w = QueueWriter("t")
+    got = _notes(w)
+    logs = []
+    cfg = {"LOG_ROOT": str(tmp_path), "LOCAL_FALLBACK_ROOT": str(tmp_path / "fb")}
+    coil = PlcCoilCsv(cfg, writer=w, log=logs.append, coil_keys=["A"], reg_keys=[])
+    coil.appender = _FailingApp()
+    ts = datetime(2026, 12, 17, 10, 0, 0)
+    for i in range(5):
+        coil._append(ts, float(i), ["x"])
+    assert not [m for m in logs if "write failed" in m]                   # 매 행 로그 없음
+    assert coil.stats["write_failed"] == 5
+    mfc = MfcStateCsv(cfg, writer=w, log=logs.append)
+    app = _FailingApp()
+    mfc._apps = {"ch1": app}
+    for _ in range(4):
+        mfc._append("ch1", ts, ["a", "b", "c"])
+    assert not [m for m in logs if "기록 실패" in m]
+    assert [k for k, _, _ in got] == ["write_failed", "write_failed"]        # 출력마다 처음 한 번
+    assert got[0][1].startswith("기록 출력(plc-coil-csv) 쓰기 실패: PLC COIL LOG write failed: OSError")
+    assert got[1][1].startswith("기록 출력(mfc-state-csv) 쓰기 실패: CH1 MFC 상태 CSV 기록 실패: OSError")
+    coil.appender.fail = False
+    coil._append(ts, 9.0, ["y"])                                         # 다시 됨 — 그 출력만
+    assert got[-1][0] == "write_recovered" and "plc-coil-csv" in got[-1][1] and "5건" in got[-1][1]
+    assert coil.fail_notice.failing is False and mfc.fail_notice.failing is True
+    w.stop()
+
+
+def test_7_device_timing_heater_thickness_process_txt_notice(tmp_path):
+    from datetime import datetime
+    from v2.ch12.outputs.device_timing_csv import DeviceTimingCsv
+    from v2.ch12.outputs.heater_csv import HeaterCsv
+    from v2.ch12.outputs.thickness_csv import ThicknessFile
+    w = QueueWriter("t")
+    got = _notes(w)
+    logs, warns = [], []
+    cfg = {"LOG_ROOT": str(tmp_path), "LOCAL_FALLBACK_ROOT": str(tmp_path / "fb")}
+    dt = DeviceTimingCsv(cfg, writer=w, log=logs.append)
+    dt.cfg = dict(cfg)
+    import v2.ch12.outputs.device_timing_csv as DTM
+    orig_open = DTM.open if hasattr(DTM, "open") else None
+
+    def bad_open(*a, **k):
+        raise OSError("디스크")
+    DTM.open = bad_open
+    try:
+        rows = [dict(device="plc", cmd="read", count=1, min_ms=1.0, avg_ms=1.0, max_ms=1.0, p95_ms=1.0, timeouts=0)]
+        for _ in range(3):
+            dt._append(datetime(2026, 12, 17, 10, 0, 0), rows)
+    finally:
+        if orig_open is None:
+            del DTM.open
+        else:
+            DTM.open = orig_open
+    assert not logs and [k for k, _, _ in got].count("write_failed") == 1
+    assert "device-timing-csv" in got[-1][1] and "장비 응답 시간 CSV 기록 실패" in got[-1][1]
+    h = HeaterCsv(cfg, writer=w, warn=warns.append)
+    h._app = _FailingApp()
+    h._ensure = lambda: h._app
+    for _ in range(3):
+        h._do_write(datetime(2026, 12, 17, 10, 0, 0), ["r"])
+    assert len(warns) == 1 and warns[0].startswith("히터 CSV 기록 실패(이후 경고 생략)")     # v1 경고 1회는 그대로
+    assert "heater-csv" in got[-1][1] and got[-1][0] == "write_failed"
+    h._app.fail = False
+    h._do_write(datetime(2026, 12, 17, 10, 0, 1), ["r"])
+    assert got[-1][0] == "write_recovered" and "heater-csv" in got[-1][1]
+    tf_notice = w.notice_for("thickness-csv-ch1")
+    tf = ThicknessFile("", 1, tmp_path / "thk", warns.append, lambda: 0.0, notice=tf_notice)
+
+    class _BadWriter:
+        def writerow(self, r):
+            raise OSError("디스크")
+    tf._fp, tf._writer, tf._day = open(tmp_path / "x.csv", "w"), _BadWriter(), "20261217"
+    tf.write_row({}, datetime(2026, 12, 17, 10, 0, 0), 0.0)
+    assert got[-1][0] == "write_failed" and "thickness-csv-ch1" in got[-1][1] and "두께 기록 CSV 쓰기 실패" in got[-1][1]
+    w.stop()

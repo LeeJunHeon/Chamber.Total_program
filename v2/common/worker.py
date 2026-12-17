@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import itertools
 import logging
+import re
 import traceback
 from dataclasses import dataclass, field
 from enum import IntEnum
@@ -91,6 +92,7 @@ class WorkerEvent:
     t: float
     code: Optional[str] = None       # internal_error·오류로 끝난 thread_exit = "INTERNAL_ERROR"
     level: Optional[str] = None      # 없으면 받는 쪽이 종류로 정한다
+    key: Optional[str] = None        # internal_error 의 '같은 곳·같은 예외 종류'(받는 쪽이 60 s 묶음 — D455)
 
 
 _LOG = logging.getLogger(__name__)
@@ -347,12 +349,13 @@ class Worker:
             seq.on_done(seq.name, reason, seq.results)
 
     # ───────── 스레드 ─────────
-    def _emit(self, kind: str, detail: str = "", code: Optional[str] = None, level: Optional[str] = None) -> None:
+    def _emit(self, kind: str, detail: str = "", code: Optional[str] = None, level: Optional[str] = None,
+              key: Optional[str] = None) -> None:
         """사건을 낸다. 받는 쪽이 예외를 내면 internal_error 사건으로 한 번 더 알리고(그것도 실패하면 로그만) 계속 간다."""
         if not self.on_event:
             return
         try:
-            self.on_event(WorkerEvent(self.name, kind, detail, self.clock.monotonic(), code, level))
+            self.on_event(WorkerEvent(self.name, kind, detail, self.clock.monotonic(), code, level, key))
         except ClockClosed:
             raise
         except Exception as e:
@@ -360,7 +363,8 @@ class Worker:
             if kind == "internal_error":             # 오류 알림조차 받지 못함 — 되풀이하지 않고 로그로
                 _LOG.error("worker %s: 사건 콜백 오류(%s %s): %r", self.name, kind, detail, e)
                 return
-            self._emit("internal_error", f"사건 콜백 오류({kind}): {e!r}", code="INTERNAL_ERROR", level="error")
+            self._emit("internal_error", f"사건 콜백 오류({kind}): {e!r}", code="INTERNAL_ERROR", level="error",
+                       key=f"on_event:{kind}:{type(e).__name__}")
 
     def _finish(self, res: Result) -> None:
         """요청 결과를 돌려준다. 받는 쪽(on_done)의 예외는 잡아 internal_error 사건으로 — 스레드가 죽지 않게."""
@@ -375,8 +379,9 @@ class Worker:
             raise
         except Exception as e:
             self.callback_errors += 1
+            where = re.sub(r"\d+(?:\.\d+)?", "#", res.request.name or res.request.kind)   # 값·번호는 빼고 같은 자리로
             self._emit("internal_error", f"{res.request.name or res.request.kind} 결과 콜백 오류: {e!r}",
-                       code="INTERNAL_ERROR", level="error")
+                       code="INTERNAL_ERROR", level="error", key=f"on_done:{where}:{type(e).__name__}")
 
     def _run(self) -> None:
         while True:

@@ -145,8 +145,10 @@ class HeaterCsv(Owned):
             app.append_row(dt=ts, header=COLUMNS, row=row)
             if app.consume_switched_flag():
                 self._warn(f"히터 CSV 폴더({app._primary_dir})에 쓸 수 없어 {app._fallback_dir} 에 저장합니다")
+            self.fail_notice.ok()
         except Exception as e:
             self._warn(f"히터 CSV 기록 실패(이후 경고 생략): {e!r}")
+            self.fail_notice.fail(f"히터 CSV 기록 실패: {e!r}")      # 경고 1회와 별도로 처음·계속 60 s 마다·다시 됨(D456)
 
     def _do_stop(self) -> None:
         if self._app is not None:

@@ -1175,4 +1175,30 @@ DECISIONS += [
          reason="사용자 지시 2026-12-17(결함 5)", confirm=False,
          where="v2/common/worker.py(submit·_dead_loop); v2/common/clock.py(ClockQueue.get); v2/tests/test_verify_fixes.py; "
                "v2/tests/test_safety_fixes.py"),
+    dict(id="D455", title="2026-12-17 INTERNAL_ERROR 사건 60 s 묶음·1초 행 끊김을 S37 처럼",
+         decision="내부 오류 사건(code INTERNAL_ERROR — system._call·장비 worker 콜백·안전·명령 처리)은 system._log 에서 같은 곳(출처·종류 + "
+                  "worker 콜백 자리 key·안전 규칙)·같은 예외 종류별로 첫 번째만 바로 내고, 그 뒤는 60 s(INTERNAL_ERROR_EVERY_S) 묶음 — "
+                  "묶음 시간 안의 것은 세기만 하고 지나면 '같은 오류 N건 더(지난 60 s 묶음) — 마지막: …' 한 번(recorder FailNotice 방식, "
+                  "ErrorThrottle). 1초 tick 이 남은 건수를 낸다(오류가 멈춰도). 셈(internal_errors)은 모두. 작업 스레드 끝(thread_exit)은 "
+                  "묶지 않는다(D453 — 매번). 전: 1초 tick 의 같은 예외가 매초 error 사건으로 쌓였다. "
+                  "1초 행 끊김: 행 닫기 오류로 행이 만들어지지 않으면 on_row 가 불리지 않아 S37 이 통신 끊김을 셀 수 없었다 — TickLoop 가 "
+                  "on_no_row 를 부르고 안전 규칙이 마지막 행부터의 시간을 세어 S37 한도(PLC_COMM_LOSS_ABORT_SEC·MFC_COMM_LOSS_ABORT_SEC "
+                  "중 작은 것, 0 은 빼고 — 둘 다 0 이면 끔) 이상이면 S37 판정 구간(전원 켜기 단계 뒤·정지 순서 전)의 챔버 공정·PC 를 경고 "
+                  "사건 1번(S37 TICK_ROW_LOST) + abort(TICK_ROW_LOST). 사유 TICK_ROW_LOST('1초 기록 행 끊김')를 더해 웹 묶음 23.",
+         reason="사용자 지시 2026-12-17(결함 6)", confirm=False,
+         where="v2/common/recorder.py(ErrorThrottle); v2/ch12/system.py(_log·_flush_errors·_no_row); v2/common/snapshot_bus.py(on_no_row); "
+               "v2/ch12/safety.py(on_missing_row); v2/common/worker.py(WorkerEvent.key); v2/ch12/commands.py(TICK_ROW_LOST); "
+               "v2/ch12/web_schema.py(묶음 23); v2/tests/test_verify_fixes.py"),
+    dict(id="D456", title="2026-12-17 E908 — 공정·PC·TSP·로봇 기록 writer 연결·v1 형식 출력이 삼키는 쓰기 실패도 notice",
+         decision="system.watch_writer(writer, 'outputs') 로 공정 로그·CSV(proc-chN — ProcessEngine), Plasma Cleaning 로그(pc-runlog), "
+                  "TSP 로그·Robot CSV(조립에서는 v1 출력 writer 와 같음 — 따로 만들면 그것) 의 쓰기 실패도 write_failed(E908 — 처음·계속 60 s "
+                  "마다)·write_recovered 사건으로. 전: 1초 기록·v1 출력 writer 만 붙어 있었다. 출력 함수가 안에서 삼키는 실패는 "
+                  "QueueWriter.notice_for(출력 이름)의 FailNotice 로 — 출력마다 따로 센다(같은 writer 의 다른 출력 성공이 '다시 됨'이 되지 "
+                  "않게), 알림은 그 writer 의 notify 로: PLC 코일 CSV·MFC 상태 CSV·장비 응답 시간 CSV 는 매 행 로그 대신(v1 은 매 행 "
+                  "'write failed (ignored)' 등), 두께·히터 CSV 는 v1 경고 1회와 별도로, 공정 로그는 긴급 보관 파일은 그대로 쓰되 화면 줄은 "
+                  "실패 구간의 처음 한 번, selfwatch 덤프 실패·PC 로그 줄 쓰기 실패(전: 조용히 삼킴)도.",
+         reason="사용자 지시 2026-12-17(결함 7)", confirm=False,
+         where="v2/ch12/system.py(watch_writer); v2/ch12/outputs/base.py(notice_for·Owned.fail_notice); v2/ch12/outputs/*.py; "
+               "v2/ch12/pc_log.py; v2/ch12/process_engine.py; v2/ch12/plasma_cleaning.py; v2/ch12/tsp_engine.py; v2/ch12/assembly.py; "
+               "v2/tests/test_verify_fixes.py"),
 ]

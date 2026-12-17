@@ -218,7 +218,8 @@ class TickLoop:
     def __init__(self, clock, bus: SnapshotBus, sinks: Sequence[Callable[[Dict[str, Any]], None]] = (),
                  extra_fn: Optional[Callable[[Tick], Dict[str, Any]]] = None, period: float = 1.0,
                  tick_hooks: Sequence[Callable[[Tick], None]] = (),
-                 call: Optional[Callable[..., Any]] = None) -> None:
+                 call: Optional[Callable[..., Any]] = None,
+                 on_no_row: Optional[Callable[[Tick], None]] = None) -> None:
         self.clock = clock
         self.bus = bus
         self.sinks = list(sinks)
@@ -227,6 +228,9 @@ class TickLoop:
         # call(where, fn, *a) → 결과: 예외를 잡아 사건으로 내고 None 을 돌려주는 곳(실행 프로그램 = system._call).
         # 있으면 묶기 시작·tick 훅·추가 열·행 닫기·받는 곳을 모두 이것으로 — 하나의 오류가 1초 tick 을 멈추지 않게
         self.call = call
+        # 행 닫기가 실패해 이번 tick 에 1초 행이 없을 때 부른다(실행 프로그램 = 안전 규칙이 연속 시간을 셈 — S37 과 같게, D455)
+        self.on_no_row = on_no_row
+        self.no_rows = 0                         # 행을 만들지 못한 tick 수(누적)
         self.scheduler = TickScheduler(clock, period)
         self.jitters: "collections.deque[float]" = collections.deque(maxlen=STATS_KEEP)
         self.close_lags: "collections.deque[float]" = collections.deque(maxlen=STATS_KEEP)   # 행을 닫은 시각 − tick 시각(ms)
@@ -251,6 +255,9 @@ class TickLoop:
             self.close_lags.append((self.clock.monotonic() - t.t_mono) * 1000.0)
             n += 1
             if row is None:                    # 행 닫기 오류(call 이 사건으로 냄) — 이 tick 은 받는 곳에 보내지 않는다
+                self.no_rows += 1
+                if self.on_no_row is not None:
+                    self._do("no_row", self.on_no_row, t)
                 continue
             for s in self.sinks:
                 self._do("sink", s, row)

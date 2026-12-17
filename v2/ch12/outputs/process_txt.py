@@ -220,7 +220,11 @@ class ProcessTxtLog(Owned):
             if self._appender.consume_switched_flag():
                 self._ui(f"[{self.now().strftime('%H:%M:%S')}] [CH{self.ch}:Logger] 세션 로그를 로컬 폴백으로 전환: "
                          f"{self._appender.current_path}")
+            self.fail_notice.ok()
         except Exception as e:
+            # 실패마다(줄을 쓸 때마다) 화면 줄 대신 notice(처음·계속 60 s 마다·다시 됨, E908 — D456). 화면 줄은 실패 구간의 처음 한 번
+            first = not self.fail_notice.failing
+            self.fail_notice.fail(f"CH{self.ch} 공정 로그 쓰기 실패: {e!r}")
             try:
                 self._local_dir.mkdir(parents=True, exist_ok=True)
                 emergency = self._local_dir / f"CH{self.ch}_{self.now():%Y%m%d_%H%M%S}_writer_pending.txt"
@@ -229,7 +233,8 @@ class ProcessTxtLog(Owned):
                     fp.write(f"# source_path = {path}\n")
                     fp.write(f"# reason = {e!r}\n")
                     fp.write(text)
-                self._ui(f"[{self.now().strftime('%H:%M:%S')}] [CH{self.ch}:Logger] 세션 로그 긴급 보관 파일 생성: {emergency}")
+                if first:
+                    self._ui(f"[{self.now().strftime('%H:%M:%S')}] [CH{self.ch}:Logger] 세션 로그 긴급 보관 파일 생성: {emergency}")
             except Exception:
                 pass
 
