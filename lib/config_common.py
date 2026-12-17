@@ -671,9 +671,24 @@ PLC_IO_WARN_MS = 2500.0
 LOG_ROOT_DIR = r"C:\VanaM_Logs\CH1&2"
 
 # --- 구글챗 전송 폭주 보호 ---
+# (아래 3개는 CHAT_OUTBOX_ENABLED=False 일 때의 예전 전송 경로에서만 쓴다)
 CHAT_POST_CONCURRENCY = 4      # 동시 POST 상한
 CHAT_PENDING_MAX = 200         # 대기 전송 태스크 상한(초과 카드는 드롭, 다음 카드에 건수 표기). urgent 카드는 통과
 CHAT_PENDING_HARD_MAX = 1000   # urgent(공정 실패·인터락) 카드도 넘지 못하는 하드 상한
+
+# --- 구글챗 전송 보관함 (util/chat_outbox.py) — 2026-12-16 네트워크 끊김 때 알림이 기록 없이 사라지던 문제 대책 ---
+# 모든 메인 프로그램 구글챗 전송(ChatNotifier·ProcessMonitor·GDrive 아크 경고)이 전용 스레드 1개로 나간다
+# (PLC I/O 와 같은 기본 실행기를 쓰지 않음). 실패하면 보관했다가 네트워크가 돌아오면 순서대로 다시 보낸다.
+CHAT_OUTBOX_ENABLED = True                     # False = 예전 전송 경로(실패 시 버림)
+CHAT_OUTBOX_DIR = r"C:\VanaM_Logs\_chat_outbox"  # 못 보낸 알림 보관 파일(pending.jsonl). 웹훅 주소(키·토큰)가 들어가므로
+                                               # log_sync 가 NAS 로 복사하는 폴더(LOG_SYNC_PAIRS 의 src) 밖에 둔다
+CHAT_OUTBOX_MAX_PENDING = 500                  # 보관 상한(건). 넘으면 오래된 일반 알림부터 버림(긴급 우선 보존)
+CHAT_OUTBOX_MAX_AGE_S = 86400                  # 보관 기간 상한(초). 넘은 알림은 버림
+CHAT_OUTBOX_RETRY_MIN_S = 30                   # 실패 중인 방 재시도 첫 간격(초) — 30→60→120→… 두 배씩
+CHAT_OUTBOX_RETRY_MAX_S = 300                  # 재시도 간격 상한(초)
+CHAT_OUTBOX_MIN_INTERVAL_S = 1.0               # 같은 방(웹훅)에 보내는 최소 간격(초) — 구글챗 방당 전송 제한
+CHAT_OUTBOX_HTTP_TIMEOUT_S = 5.0               # 전송 1건 HTTP 타임아웃(초)
+CHAT_OUTBOX_LATE_LABEL_S = 30                  # 발생 후 이만큼 지나 보내면 맨 앞에 "⏱ 지연 전송 — 발생 HH:MM:SS"
 
 # --- 프로세스 자기 감시 (util/self_watch.py) — 2026-09-20 0xc0000409 재발 시 원인 확정용 ---
 SELFWATCH_ENABLE = True

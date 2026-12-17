@@ -20,6 +20,7 @@ except Exception:
     _cfg = None
 
 from lib import link_state   # PLC 링크 다운 플래그(device/plc 가 세팅) — 끊김 중 E401/E402 카드 억제
+from util import chat_outbox as _outbox   # 구글챗 전송 단일 출구(실패 보관·재전송, 전용 스레드)
 
 
 class ChatNotifier(QObject):
@@ -81,7 +82,8 @@ class ChatNotifier(QObject):
         self._started = True
 
     def shutdown(self):
-        """앱 종료 직전 호출. 버퍼를 스케줄하고 남은 태스크는 이벤트 루프가 처리."""
+        """앱 종료 직전 호출. 버퍼를 스케줄(flush)까지만 한다.
+        보관함 경로에서는 남은 전송을 main 의 outbox.close() 가 맡는다(예전 경로는 남은 태스크를 이벤트 루프가 처리)."""
         # 오류 집계 카드를 최신 상태로 반영해둔다
         self._upsert_error_card()
         self.flush()
@@ -182,9 +184,18 @@ class ChatNotifier(QObject):
         await asyncio.to_thread(_blocking_post)
 
     def _schedule_post(self, payload: dict, webhook_url: Optional[str], urgent: bool = False):
-        """비동기 전송 태스크를 스케줄하고 참조를 보관(가비지 방지).
-        urgent=True(공정 실패·인터락 등) 는 CHAT_PENDING_MAX 를 무시하되 CHAT_PENDING_HARD_MAX 는 넘지 못한다."""
+        """전송 예약.
+        CHAT_OUTBOX_ENABLED=True(기본): util/chat_outbox 보관함에 넣는다 — 전용 스레드가 보내고, 실패하면 보관했다가
+          네트워크가 돌아오면 다시 보낸다(어느 스레드에서도 안전, 즉시 반환).
+        False: 예전 경로 — 비동기 전송 태스크(기본 실행기 to_thread). urgent=True 는 CHAT_PENDING_MAX 를 무시하되
+          CHAT_PENDING_HARD_MAX 는 넘지 못한다."""
         if not webhook_url:
+            return
+        if _outbox.enabled():
+            src = "Chat"
+            with contextlib.suppress(Exception):
+                src = self.objectName() or "Chat"
+            _outbox.enqueue(webhook_url, payload, source=src, urgent=urgent)
             return
         try:
             loop = asyncio.get_running_loop()
@@ -222,8 +233,8 @@ class ChatNotifier(QObject):
 
     @staticmethod
     def _annotate_dropped(payload: dict, n: int) -> dict:
-        """다음 전송 카드 본문에 '(전송 실패로 생략된 알림 N건)' 을 1회 표기."""
-        note = f"(전송 실패로 생략된 알림 {n}건)"
+        """(예전 경로) 다음 전송 카드 본문에 '(대기열 초과로 생략된 알림 N건)' 을 1회 표기."""
+        note = f"(대기열 초과로 생략된 알림 {n}건)"
         try:
             pl = json.loads(json.dumps(payload))   # 깊은 복사
             if "text" in pl and isinstance(pl["text"], str):

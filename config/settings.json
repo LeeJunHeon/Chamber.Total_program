@@ -314,7 +314,18 @@
     // ── 구글챗 전송 폭주 보호 ──
     "CHAT_POST_CONCURRENCY": 4,            // 동시 POST 상한
     "CHAT_PENDING_MAX": 200,               // 대기 전송 태스크 상한 (초과 카드는 드롭, 다음 카드에 건수 표기) — urgent 카드는 통과
-    "CHAT_PENDING_HARD_MAX": 1000,         // urgent(공정 실패·인터락) 카드도 넘지 못하는 하드 상한
+    "CHAT_PENDING_HARD_MAX": 1000,         // urgent(공정 실패·인터락) 카드도 넘지 못하는 하드 상한 (위 3개는 CHAT_OUTBOX_ENABLED=false 일 때만 사용)
+
+    // ── 구글챗 전송 보관함 (util/chat_outbox) — 실패하면 보관했다가 네트워크가 돌아오면 다시 보냄 ──
+    "CHAT_OUTBOX_ENABLED": true,                          // false = 예전 전송 경로(실패 시 버림)
+    "CHAT_OUTBOX_DIR": "C:\\VanaM_Logs\\_chat_outbox",     // 못 보낸 알림 보관 파일 폴더 — 웹훅 주소가 들어가므로 LOG_SYNC_PAIRS 의 src 밖에 둘 것
+    "CHAT_OUTBOX_MAX_PENDING": 500,                       // 보관 상한(건) — 넘으면 오래된 일반 알림부터 버림
+    "CHAT_OUTBOX_MAX_AGE_S": 86400,                       // 보관 기간 상한(초)
+    "CHAT_OUTBOX_RETRY_MIN_S": 30,                        // 재시도 첫 간격(초), 두 배씩
+    "CHAT_OUTBOX_RETRY_MAX_S": 300,                       // 재시도 간격 상한(초)
+    "CHAT_OUTBOX_MIN_INTERVAL_S": 1.0,                    // 같은 방 최소 전송 간격(초)
+    "CHAT_OUTBOX_HTTP_TIMEOUT_S": 5.0,                    // 전송 1건 HTTP 타임아웃(초)
+    "CHAT_OUTBOX_LATE_LABEL_S": 30,                       // 발생 후 이만큼 지나 보내면 '지연 전송' 표시
     // ── 프로세스 자기 감시 (2026-09-20 0xc0000409 재발 시 원인 확정용, logs: LOG_ROOT_DIR/selfwatch) ──
     "SELFWATCH_ENABLE": true,              // 자기 감시 사용
     "SELFWATCH_INTERVAL_S": 30.0,          // 샘플링 주기 (초)

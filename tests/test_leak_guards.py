@@ -108,6 +108,7 @@ def test_4_chat_pending_capped(monkeypatch):
     monkeypatch.setattr(cfgc, "CHAT_PENDING_MAX", 200, raising=False)
     monkeypatch.setattr(cfgc, "CHAT_POST_CONCURRENCY", 4, raising=False)
     monkeypatch.setattr(cfgc, "DEV_MODE", False, raising=False)
+    monkeypatch.setattr(cfgc, "CHAT_OUTBOX_ENABLED", False, raising=False)   # 예전 경로(보관함 판은 test_chat_outbox 7·12·19)
 
     async def _main():
         n = CN.ChatNotifier(webhook_url=None)
@@ -144,6 +145,7 @@ def test_4b_post_semaphore_limits_concurrency(monkeypatch):
     import controller.chat_notifier as CN
     monkeypatch.setattr(cfgc, "CHAT_POST_CONCURRENCY", 2, raising=False)
     monkeypatch.setattr(cfgc, "DEV_MODE", False, raising=False)
+    monkeypatch.setattr(cfgc, "CHAT_OUTBOX_ENABLED", False, raising=False)   # 예전 경로(보관함 판은 test_chat_outbox 7·12·19)
 
     async def _main():
         n = CN.ChatNotifier(webhook_url=None)
@@ -302,6 +304,7 @@ def test_9_urgent_card_passes_soft_cap(monkeypatch):
     monkeypatch.setattr(cfgc, "CHAT_PENDING_MAX", 50, raising=False)
     monkeypatch.setattr(cfgc, "CHAT_PENDING_HARD_MAX", 1000, raising=False)
     monkeypatch.setattr(cfgc, "DEV_MODE", False, raising=False)
+    monkeypatch.setattr(cfgc, "CHAT_OUTBOX_ENABLED", False, raising=False)   # 예전 경로(보관함 판은 test_chat_outbox 7·12·19)
 
     async def _main():
         n = CN.ChatNotifier(webhook_url=None)
@@ -331,6 +334,7 @@ def test_10_urgent_card_dropped_at_hard_cap(monkeypatch):
     monkeypatch.setattr(cfgc, "CHAT_PENDING_MAX", 10, raising=False)
     monkeypatch.setattr(cfgc, "CHAT_PENDING_HARD_MAX", 30, raising=False)
     monkeypatch.setattr(cfgc, "DEV_MODE", False, raising=False)
+    monkeypatch.setattr(cfgc, "CHAT_OUTBOX_ENABLED", False, raising=False)   # 예전 경로(보관함 판은 test_chat_outbox 7·12·19)
 
     async def _main():
         n = CN.ChatNotifier(webhook_url=None)

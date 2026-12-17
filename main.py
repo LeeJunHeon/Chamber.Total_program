@@ -22,6 +22,8 @@ import re
 import atexit
 import logging
 import contextlib
+import threading
+import time
 from typing import Optional, Literal
 from pathlib import Path
 from datetime import datetime
@@ -225,6 +227,10 @@ class MainWindow(QWidget):
         }
 
         # === 공용(공유) 리소스 생성 ===
+        # ✅ 구글챗 전송 보관함(util/chat_outbox) — 알림기보다 먼저 시작한다.
+        #    전용 스레드가 보내고, 실패하면 보관했다가 다시 보낸다. 상태가 바뀔 때만 1줄을 SYSTEM 로그에 남긴다.
+        self._start_chat_outbox(self._loop)
+
         # ✅ Chat Notifier를 용도별로 분리 (CH1/CH2/PC/TSP/HOST)
         url = getattr(cfgl, "CHAT_WEBHOOK_URL", None)
 
@@ -840,6 +846,34 @@ class MainWindow(QWidget):
                 self.pc.append_log(source, msg)
         except Exception:
             pass
+
+    def _start_chat_outbox(self, loop: Optional[asyncio.AbstractEventLoop]) -> None:
+        """구글챗 보관함에 로그 콜백을 연결하고 시작. 콜백은 전송 스레드에서 불린다 →
+        앱 로거(logging)는 바로, SYSTEM 일자 로그는 메인 루프로 넘겨서 쓴다(루프가 없거나 닫혔으면 바로)."""
+        try:
+            from util import chat_outbox as _outbox
+            if not _outbox.enabled():
+                return
+            ob = _outbox.get_outbox()
+            lg = getattr(self, "_logger", None) or logging.getLogger("chat_outbox")
+
+            def _outbox_log(msg: str) -> None:
+                with contextlib.suppress(Exception):
+                    lg.warning("[CHAT] %s", msg)
+                try:
+                    if loop is not None and not loop.is_closed():
+                        loop.call_soon_threadsafe(_system_log_append, "CHAT", msg)
+                        return
+                except Exception:
+                    pass
+                with contextlib.suppress(Exception):
+                    _system_log_append("CHAT", msg)
+
+            ob.set_log(_outbox_log)
+            ob.start()
+        except Exception as e:
+            with contextlib.suppress(Exception):
+                print(f"[ChatOutbox] start failed: {e!r}", file=sys.stderr)
 
     def _log_loop_stall(self, msg: str) -> None:
         """메인 루프 멈춤 1줄(util/loop_stall_watch.py 복구 로그) — 서버 로그, SYSTEM 일자 로그 1번,
@@ -1523,18 +1557,35 @@ class MainWindow(QWidget):
         with contextlib.suppress(asyncio.CancelledError, Exception):
             await asyncio.wait_for(self.plc.close(), timeout=3.0)
 
-        # 6) Chat notifier 종료
+        # 6) Chat notifier 종료(버퍼 flush 까지) → 구글챗 보관함 닫기
         for c in (
             getattr(self, "chat_host", None),
             getattr(self, "chat_ch1", None),
             getattr(self, "chat_ch2", None),
             getattr(self, "chat_pc", None),
             getattr(self, "chat_tsp", None),
+            getattr(self, "chat_plc", None),
             getattr(self, "chat_client", None),
         ):
             with contextlib.suppress(Exception):
                 if c:
                     c.shutdown()
+        # 남은 전송을 최대 3초 안에서 보내고(끊겨 있으면 시도 없이) 못 보낸 것은 pending 파일로.
+        # close 는 스레드를 기다리므로 메인 루프를 막지 않게 별도 스레드에서 — 기본 실행기를 내리기 전에.
+        try:
+            from util import chat_outbox as _outbox
+            if _outbox._INSTANCE is not None:
+                _ob = _outbox._INSTANCE
+                _t = threading.Thread(target=_ob.close, args=(3.0,), name="ChatOutboxClose", daemon=True)
+                _t.start()
+                _t0 = time.monotonic()
+                while _t.is_alive() and (time.monotonic() - _t0) < 4.5:
+                    await asyncio.sleep(0.05)
+                if _t.is_alive():
+                    self._system_log_append("CHAT", "구글챗 보관함 닫기가 4.5초 안에 끝나지 않음 — 보관 파일이 최신이 아닐 수 있음")
+        except (Exception, asyncio.CancelledError) as e:
+            with contextlib.suppress(Exception):
+                self._system_log_append("CHAT", f"구글챗 보관함 닫기 실패: {type(e).__name__}")
 
         # 7) Qt 로그 핸들러 원복
         with contextlib.suppress(Exception):

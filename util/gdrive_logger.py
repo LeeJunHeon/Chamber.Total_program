@@ -467,18 +467,28 @@ def _write_data_row(ws, row_num: int, data: Dict[str, Any],
 def _send_arc_chat(ch: int, process_name: str,
                    soft: int, hard: int,
                    webhook_url: str) -> None:
-    """Google Chat Arc 경고 알림 (동기, 스레드 내)."""
+    """Google Chat Arc 경고 알림 (엑셀 저장 스레드에서 불림).
+    CHAT_OUTBOX_ENABLED=True(기본)면 util/chat_outbox 보관함에 넣기만 한다(스레드 안전, 즉시 반환 —
+    실패 시 보관·재전송, DEV_MODE 차단). False 면 예전처럼 이 스레드에서 직접 POST."""
     if not webhook_url:
         return
+    payload = {
+        "text": (
+            f"⚠️ *CH{ch} Arc 경고*\n"
+            f"공정: `{process_name}`\n"
+            f"Soft Arc: {soft}회 / Hard Arc: {hard}회 "
+            f"(합계 {soft + hard}회)"
+        )
+    }
+    try:
+        from util import chat_outbox as _outbox
+        if _outbox.enabled():
+            _outbox.enqueue(webhook_url, payload, source=f"GDrive_CH{ch}")
+            return
+    except Exception:
+        pass
     with contextlib.suppress(Exception):
-        body = json.dumps({
-            "text": (
-                f"⚠️ *CH{ch} Arc 경고*\n"
-                f"공정: `{process_name}`\n"
-                f"Soft Arc: {soft}회 / Hard Arc: {hard}회 "
-                f"(합계 {soft + hard}회)"
-            )
-        }).encode("utf-8")
+        body = json.dumps(payload).encode("utf-8")
         req = urllib.request.Request(
             webhook_url,
             data=body,

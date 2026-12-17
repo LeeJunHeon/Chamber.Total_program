@@ -446,7 +446,8 @@ def test_c2_main_wiring_source():
     # 기존 방 웹훅(CHAT_WEBHOOK_URL)로 대신 보내지 않는다 — URL 이 없으면 알림기 자체를 만들지 않는다
     assert "ChatNotifier(_cp_url)" in blk and "ChatNotifier(url)" not in blk
     # 종료 시 정리 목록
-    j = src.index('getattr(self, "chat_tsp", None),\n            getattr(self, "chat_client", None),')
+    j = src.index('getattr(self, "chat_tsp", None),\n            getattr(self, "chat_plc", None),\n'
+                  '            getattr(self, "chat_client", None),')
     assert j > 0
 
 

@@ -339,6 +339,13 @@ class ProcessMonitor:
 
         payload = {"text": message}
         try:
+            from util import chat_outbox as _outbox
+            if _outbox.enabled():
+                _outbox.enqueue(self._webhook_url, payload, source=f"Monitor_CH{self._ch}")
+                return
+        except Exception:
+            pass
+        try:
             loop = asyncio.get_running_loop()
             task = loop.create_task(self._post(payload))
             self._pending.add(task)
