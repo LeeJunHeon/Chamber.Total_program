@@ -1145,4 +1145,15 @@ DECISIONS += [
                   "ADJUST_NOT_APPLICABLE('RF Ref.p(반사파) 안정화 대기 중 — 대기가 끝난 뒤 다시')로 거부한다(받으면 '예약'으로만 남았다).",
          reason="사용자 지시 2026-12-17(결함 2)", confirm=False,
          where="v2/ch12/drivers/rf.py; v2/ch12/process_adjust.py(_live_busy); v2/tests/test_verify_fixes.py"),
+    dict(id="D452", title="2026-12-17 uplink — 정지류가 큐에서 기다리던 같은 대상 시작류를 대신함(STOP_SUPERSEDED)·멈출 때 남은 명령 CANCELLED",
+         decision="정지류(STOP·ALL STOP·파워만 끄기)는 받은 스레드에서 바로, 나머지는 명령 스레드 큐 — 그래서 먼저 받은 START 가 STOP 뒤에 "
+                  "실행될 수 있었다. 이제 정지류를 실행하기 전에 큐에서 기다리던 같은 대상의 시작류(PROCESS_START·PROCESS_RESUME = 그 ch, "
+                  "PC_START = PC_STOP, TSP_START = TSP_STOP, ALL STOP·파워만 끄기 = 전부)를 빼 실행하지 않고 cmd_result 거부 "
+                  "STOP_SUPERSEDED('뒤에 받은 {정지} 를 먼저 실행 — 이 명령은 실행하지 않음')로 끝낸다. 명령 스레드가 꺼낸 직후 온 정지도 "
+                  "실행 직전에 다시 본다(꺼낼 때 정지 번호). 실행을 시작한 명령은 그대로(그 뒤 정지가 멈춘다). 이미 처리한 id 로 다시 온 STOP·"
+                  "만료된 STOP 은 실행하지 않으므로 큐를 건드리지 않는다. 같은 id 가 다시 오면 같은 결과. uplink 를 멈출 때 큐에 남은 명령과 "
+                  "멈추는 중에 온 명령은 실행하지 않고 CANCELLED('웹 연결 종료(프로그램 종료) — 실행하지 않음') — 웹 연결이 끝난 뒤라 보관함에 "
+                  "바로 넣어 다음 시작 때 올린다. 사유 STOP_SUPERSEDED 를 더해 웹 묶음 23.",
+         reason="사용자 지시 2026-12-17(결함 3)", confirm=False,
+         where="v2/ch12/uplink.py; v2/ch12/commands.py(STOP_SUPERSEDED·CANCELLED 설명); v2/ch12/web_schema.py(묶음 23); v2/tests/test_uplink.py"),
 ]

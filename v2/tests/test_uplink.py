@@ -587,8 +587,13 @@ def test_command_lock_not_held_while_command_runs(tmp_path, rigs):
         web.down()
 
 
+def _hub_results(rig, cid):
+    return [e["data"] for e in list(rig.hub.recent) if e["type"] == "cmd_result" and e["data"]["cmdId"] == cid]
+
+
 def test_dispatch_runs_stops_now_and_others_in_order(tmp_path, rigs):
-    """SSE·POST 응답 명령: 정지류(URGENT_KINDS = core LOCK_FREE)는 받은 스레드에서 바로, 나머지는 명령 스레드가 받은 순서대로."""
+    """SSE·POST 응답 명령: 정지류(URGENT_KINDS = core LOCK_FREE)는 받은 스레드에서 바로, 나머지는 명령 스레드가 받은 순서대로.
+    먼저 받아 큐에서 기다리던 시작류는 ALL STOP 뒤에 실행하지 않는다(STOP_SUPERSEDED — D452, 전: STOP 뒤에 START 가 실행됨)."""
     from v2.ch12.core import LOCK_FREE
     assert U.URGENT_KINDS == LOCK_FREE and {"PROCESS_STOP", "ALL_STOP"} <= U.URGENT_KINDS
     web = FakeWeb(keepalive_s=0.5).up()
@@ -598,11 +603,119 @@ def test_dispatch_runs_stops_now_and_others_in_order(tmp_path, rigs):
         up.dispatch_command(_cmd("q-2", "PROCESS_START", {"ch": 1}), "post")
         up.dispatch_command(_cmd("s-1", "ALL_STOP"), "sse")
         assert [c[0] for c in rig.calls] == ["ALL_STOP"]                      # 앞 명령(대기열)을 기다리지 않음
+        r = _hub_results(rig, "q-2")
+        assert len(r) == 1 and r[0]["status"] == "rejected" and r[0]["reasonCode"] == "STOP_SUPERSEDED"
+        assert "ALL_STOP" in r[0]["detail"] and r[0]["by"] == "op@test"
         th = threading.Thread(target=up._cmd_loop, daemon=True)
         th.start()
-        assert web.wait(lambda: len(rig.calls) == 3, 5)
-        assert [c[0] for c in rig.calls] == ["ALL_STOP", "RECIPE_LOAD", "PROCESS_START"]
+        assert web.wait(lambda: len(rig.calls) == 2, 5)
+        time.sleep(0.3)
+        assert [c[0] for c in rig.calls] == ["ALL_STOP", "RECIPE_LOAD"]       # START 는 실행하지 않음
+        assert up.superseded == 1 and list(up.done_cmds) == ["q-2", "s-1", "q-1"]   # 정지를 실행하기 전에 큐를 고른다
+        up.dispatch_command(_cmd("q-2", "PROCESS_START", {"ch": 1}), "post")   # 같은 id 가 다시 와도 같은 결과(실행 안 함)
+        assert web.wait(lambda: len(_hub_results(rig, "q-2")) == 2, 5)
+        assert _hub_results(rig, "q-2")[1] == r[0] and [c[0] for c in rig.calls] == ["ALL_STOP", "RECIPE_LOAD"]
         up._stop.set()
         th.join(3)
     finally:
+        web.down()
+
+
+def test_stop_supersedes_only_queued_starts_of_same_target(tmp_path, rigs):
+    """PROCESS_STOP ch1 은 CH1 의 START·RESUME 만, PC_STOP 은 PC_START 만, TSP_STOP 은 TSP_START 만 — 다른 대상·시작류 아닌 것은 그대로."""
+    web = FakeWeb(keepalive_s=0.5).up()
+    try:
+        rig, up = rigs.make(tmp_path, web)
+        for cid, kind, args in (("a", "PROCESS_START", {"ch": 1}), ("b", "PROCESS_START", {"ch": 2}), ("c", "PROCESS_RESUME", {"ch": "1"}),
+                                ("d", "PC_START", {}), ("e", "TSP_START", {}), ("f", "RECIPE_LOAD", {"ch": 1}),
+                                ("g", "PROCESS_ADJUST", {"ch": 1, "device": "mfc", "item": "ar_flow", "value": 10})):
+            up.dispatch_command(_cmd(cid, kind, args), "sse")
+        up.dispatch_command(_cmd("s1", "PROCESS_STOP", {"ch": 1}), "sse")
+        up.dispatch_command(_cmd("s2", "PC_STOP"), "post")
+        sup = {cid for cid in "abcdefg" if (_hub_results(rig, cid) or [{}])[0].get("reasonCode") == "STOP_SUPERSEDED"}
+        assert sup == {"a", "c", "d"}
+        th = threading.Thread(target=up._cmd_loop, daemon=True)
+        th.start()
+        assert web.wait(lambda: len(rig.calls) == 6, 5)
+        time.sleep(0.3)
+        assert [(c[0], c[1]) for c in rig.calls] == [("PROCESS_STOP", "s1"), ("PC_STOP", "s2"), ("PROCESS_START", "b"),
+                                                     ("TSP_START", "e"), ("RECIPE_LOAD", "f"), ("PROCESS_ADJUST", "g")]
+        up._stop.set()
+        th.join(3)
+    finally:
+        web.down()
+
+
+def test_start_taken_off_queue_before_stop_is_superseded_before_running(tmp_path, rigs):
+    """명령 스레드가 큐에서 꺼낸 직후(실행 전) 정지류가 오면 — 꺼낼 때 정지 번호로 실행 직전에 다시 보고 STOP_SUPERSEDED."""
+    web = FakeWeb(keepalive_s=0.5).up()
+    try:
+        rig, up = rigs.make(tmp_path, web)
+        seq = up._stop_seq                                                   # 꺼낼 때 번호
+        up.dispatch_command(_cmd("st", "PROCESS_STOP", {"ch": 2}), "sse")
+        assert up.handle_command(_cmd("p2", "PROCESS_START", {"ch": 2}), "sse", enq_seq=seq)["reasonCode"] == "STOP_SUPERSEDED"
+        assert up.handle_command(_cmd("p1", "PROCESS_START", {"ch": 1}), "sse", enq_seq=seq)["status"] == "accepted"
+        assert up.handle_command(_cmd("p3", "PROCESS_START", {"ch": 2}), "sse", enq_seq=up._stop_seq)["status"] == "accepted"
+        assert [c[1] for c in rig.calls] == ["st", "p1", "p3"]
+    finally:
+        web.down()
+
+
+def test_repeated_or_expired_stop_does_not_supersede(tmp_path, rigs):
+    """이미 처리한 STOP id 가 다시 오거나(웹이 다시 보냄) 만료된 STOP 은 실행하지 않으므로 큐의 START 를 지우지 않는다."""
+    web = FakeWeb(keepalive_s=0.5).up()
+    try:
+        rig, up = rigs.make(tmp_path, web)
+        up.dispatch_command(_cmd("old-stop", "PROCESS_STOP", {"ch": 1}), "sse")
+        up.dispatch_command(_cmd("go", "PROCESS_START", {"ch": 1}), "sse")
+        up.dispatch_command(_cmd("old-stop", "PROCESS_STOP", {"ch": 1}), "post")             # 같은 id 다시
+        up.dispatch_command(_cmd("late-stop", "ALL_STOP", exp=-120.0), "sse")              # 만료
+        assert _hub_results(rig, "late-stop")[0]["reasonCode"] == "COMMAND_EXPIRED"
+        assert not _hub_results(rig, "go") and len(up._cmd_pending) == 1
+        th = threading.Thread(target=up._cmd_loop, daemon=True)
+        th.start()
+        assert web.wait(lambda: _hub_results(rig, "go"), 5)
+        assert _hub_results(rig, "go")[0]["status"] == "accepted" and up.superseded == 0
+        up._stop.set()
+        th.join(3)
+    finally:
+        web.down()
+
+
+def test_uplink_stop_cancels_queued_commands_into_spool(tmp_path, rigs):
+    """uplink 를 멈출 때 큐에 남은 명령은 실행하지 않고 CANCELLED — 웹 연결이 끝난 뒤라 보관함에 넣어 다음 시작 때 올린다.
+    멈추는 중에 온 명령도 CANCELLED."""
+    web = FakeWeb(keepalive_s=0.5).up()
+    try:
+        rig, up = rigs.make(tmp_path, web)
+        gate, entered = threading.Event(), threading.Event()
+        orig = rig.command
+
+        def command(kind, args, source=None, cid=None, by=None):
+            if cid == "slow":
+                entered.set()
+                gate.wait(10)
+            return orig(kind, args, source=source, cid=cid, by=by)
+        rig.command = command
+        up.start()
+        up.dispatch_command(_cmd("slow", "RECIPE_LOAD", {"ch": 1}), "sse")
+        assert entered.wait(5)
+        up.dispatch_command(_cmd("w1", "PROCESS_START", {"ch": 1}), "sse")
+        up.dispatch_command(_cmd("w2", "TSP_START"), "post")
+        threading.Timer(0.5, gate.set).start()
+        up.stop()
+        assert [c[1] for c in rig.calls] == ["slow"]
+        for cid in ("w1", "w2"):
+            r = _hub_results(rig, cid)
+            assert len(r) == 1 and r[0]["reasonCode"] == "CANCELLED" and "프로그램 종료" in r[0]["detail"], cid
+        assert up.cancelled == 2
+        sp = U.Spool(tmp_path / "data" / "uplink", 10 * 1024 * 1024)
+        got = [json.loads(ln) for _i, ln in sp.batch(1000, 10 * 1024 * 1024)]
+        sp.close()
+        assert {(m["data"]["cmdId"], m["data"]["reasonCode"]) for m in got if m["type"] == "cmd_result"} >= {("w1", "CANCELLED"),
+                                                                                                        ("w2", "CANCELLED")}
+        up.dispatch_command(_cmd("w3", "PC_START"), "sse")                    # 멈춘 뒤 온 명령
+        assert _hub_results(rig, "w3")[0]["reasonCode"] == "CANCELLED" and len(rig.calls) == 1
+    finally:
+        gate.set()
         web.down()

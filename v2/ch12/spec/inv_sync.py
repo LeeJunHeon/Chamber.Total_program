@@ -500,4 +500,14 @@ ITEMS = [
               "v2/tests/test_verify_fixes.py::test_2_retarget_not_armed_yet_arms_like_start; "
               "v2/tests/test_verify_fixes.py::test_2_process_adjust_rf_power_rejected_while_ref_waiting",
          status="done", note="D451"),
+    dict(id="SYNC-600", area="sync",
+         desc="uplink — 정지류가 큐의 같은 대상 시작류를 실행하지 않고 STOP_SUPERSEDED(꺼낸 직후 온 정지도 실행 직전에 봄, 옛 STOP·만료 STOP 은 "
+              "건드리지 않음), uplink 멈출 때 남은 명령 CANCELLED(보관함)",
+         v1="(v1 에 웹 명령 없음)", v2="v2/ch12/uplink.py",
+         test="v2/tests/test_uplink.py::test_dispatch_runs_stops_now_and_others_in_order; "
+              "v2/tests/test_uplink.py::test_stop_supersedes_only_queued_starts_of_same_target; "
+              "v2/tests/test_uplink.py::test_start_taken_off_queue_before_stop_is_superseded_before_running; "
+              "v2/tests/test_uplink.py::test_repeated_or_expired_stop_does_not_supersede; "
+              "v2/tests/test_uplink.py::test_uplink_stop_cancels_queued_commands_into_spool",
+         status="done", note="D452"),
 ]

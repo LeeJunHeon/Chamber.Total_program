@@ -116,6 +116,8 @@ EXPORT_VERSION 을 올리고 아래 히스토리에 무엇이 바뀌었는지 �
      error 레벨, detail)(D444), outputs·recorder 의 write_failed(E908 쓰기 실패 — 처음·계속 60 s 마다, main)·write_recovered(detail),
      eventSources recorder(1초 기록)(D448). 같은 판에 더함: params ROBOT_STATUS_CACHE_MAX_AGE_S(로봇 서버 상태 캐시 나이 상한 30 s,
      0 = 상태 캐시 안 씀 — 넘으면 GET_SPUTTER_STATUS 는 캐시가 없을 때와 같이 E203)(D449).
+  23 2026-12-17 수정 검증 결함 고침 — 거부 사유 STOP_SUPERSEDED(큐에서 기다리던 시작류를 뒤에 받은 정지류가 대신함 — 실행 안 함)
+     (D452), 사유 CANCELLED 설명(안전 요청 또는 프로그램 종료로 실행 안 함).
 """
 from __future__ import annotations
 
@@ -131,7 +133,7 @@ from v2.ch12 import snapshot_fields as SF
 from v2.ch12 import web_blocks as WB
 from v2.ch12.hub import optional_module
 
-EXPORT_VERSION = 22
+EXPORT_VERSION = 23
 
 # 웹이 받는 공정 이벤트(엔진이 system.emit(source="process:<c>", kind, event=data) 로 내는 것 — hub 가 run_* 메시지로 바꾼다)
 EVENTS: tuple = (

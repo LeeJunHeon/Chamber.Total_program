@@ -11,6 +11,8 @@ v2.common.messages 독스트링 — 챔버K 와 같은 계약, 웹은 같은 받
   uplink-sse  GET {URL}/stream — 명령 받기(주 경로). 끊기면 다시 붙는다.
   uplink-cmd  SSE·POST 응답으로 받은 명령 중 정지류가 아닌 것을 받은 순서대로 실행. 정지류(URGENT_KINDS — STOP·ALL STOP·파워만 끄기)는
               받은 스레드에서 바로 — 앞 명령을 기다리지 않는다. 명령 id 잠금은 확인·기록에만(실행·to_state 중에는 잡지 않음).
+              정지류를 받으면 큐에서 기다리던 같은 대상의 시작류(START_KINDS)는 실행하지 않고 STOP_SUPERSEDED(먼저 받은 START 가
+              STOP 뒤에 실행되지 않게 — D452). uplink 를 멈출 때 큐에 남은 명령은 CANCELLED(보관함에 — 다음 시작 때 올림).
 tick·worker·로컬 서버를 막지 않는다 — 허브는 put_nowait, 보관함·명령 기억은 상한, 네트워크는 자기 스레드·시간 제한 UPLINK_TIMEOUT_SEC.
 끊겨도 공정·안전은 그대로(기록·화면에만 — UPLINK_DOWN·state.uplink).
 UPLINK_URL·UPLINK_TOKEN 은 로그·메시지에 쓰지 않는다(주소는 호스트만).
@@ -27,7 +29,6 @@ import collections
 import datetime as _dt
 import http.client
 import json
-import queue
 import random
 import ssl
 import threading
@@ -45,6 +46,10 @@ from v2.ch12.uplink_spool import HIGH, LOW, SEG_BYTES, Spool, Summary, priority 
 # 앞 명령을 기다리지 않는 웹 명령(정지류 — core 가 잠금 없이 처리하는 것과 같은 묶음). SSE·POST 응답을 받은 스레드에서 바로 실행,
 # 나머지는 명령 스레드(uplink-cmd)가 받은 순서대로 — 긴 명령이 SSE 읽기를 막아 STOP 이 뒤에 서지 않게(검토 결함 d)
 URGENT_KINDS = frozenset(LOCK_FREE)
+# 정지류가 대신하는 시작류(D452) — 큐에서 기다리던 것은 실행하지 않고 STOP_SUPERSEDED. 대상: chamber(인자 ch)·pc·tsp,
+# ALL STOP·파워만 끄기는 전부. 실행을 시작한 명령은 그대로(그 뒤 온 정지가 멈춘다)
+START_KINDS = {"PROCESS_START": "chamber", "PROCESS_RESUME": "chamber", "PC_START": "pc", "TSP_START": "tsp"}
+STOP_TARGETS = {"PROCESS_STOP": "chamber", "PC_STOP": "pc", "TSP_STOP": "tsp", "ALL_STOP": "*", "POWER_OFF_ONLY": "*"}
 
 UPLINK_BATCH_MAX = 500                 # 한 POST 에 보관함 메시지 최대 개수
 UPLINK_BATCH_BYTES = 512 * 1024        # 한 POST 본문 최대 바이트(대략)
@@ -66,6 +71,27 @@ def retry_delay(code: Optional[int], fails: int, rnd: Callable[[], float] = rand
         return CONFLICT_RETRY_S
     base = min(BACKOFF_MAX_S, 2.0 ** max(0, fails - 1))
     return min(BACKOFF_MAX_S, base * (0.8 + 0.4 * rnd()))
+
+
+def _target_key(cmd: dict, table: dict) -> Optional[str]:
+    """명령의 대상 열쇠 — chamber 는 'chamber:<ch>'(ch 를 읽을 수 없으면 'chamber:?'), 그 밖은 표의 값. 표에 없으면 None."""
+    t = table.get(cmd.get("kind"))
+    if t != "chamber":
+        return t
+    args = cmd.get("args")
+    v = args.get("ch") if isinstance(args, dict) else None
+    try:
+        return f"chamber:{int(v)}"
+    except (TypeError, ValueError):
+        return "chamber:?"
+
+
+def stop_covers(stop: dict, start: dict) -> bool:
+    """정지류 stop 이 시작류 start 를 대신하는가(같은 대상, 또는 ALL STOP·파워만 끄기)."""
+    sk, tk = _target_key(stop, STOP_TARGETS), _target_key(start, START_KINDS)
+    if sk is None or tk is None or sk == "chamber:?":
+        return False
+    return sk == "*" or sk == tk
 
 
 def parse_iso(s: Any) -> Optional[float]:
@@ -124,7 +150,14 @@ class Uplink:
         self._cmd_lock = threading.Lock()                  # id 확인·기록에만(명령 실행·to_state 중에는 잡지 않음)
         self.done_cmds: "collections.OrderedDict[str, dict]" = collections.OrderedDict()
         self._running_cmds: set = set()                    # 실행 중인 명령 id — 같은 id 가 다른 길로 와도 두 번 실행하지 않게
-        self._cmd_q: "queue.Queue" = queue.Queue()         # 정지류가 아닌 명령(uplink-cmd 스레드가 순서대로)
+        self._cmd_cv = threading.Condition()               # 아래 셋 — 정지류가 큐를 고르는 것과 꺼내기가 겹치지 않게
+        self._cmd_pending: "collections.deque" = collections.deque()   # 정지류가 아닌 명령 (cmd, via, 받을 때 정지 번호)
+        self._stop_seq = 0                                 # 받은 정지류 번호(실행 전에 올림)
+        self._last_stop: dict = {}                         # 대상 열쇠 → (번호, 정지 명령) — 꺼낸 뒤 실행 직전에 한 번 더 본다
+        self._closing = False                              # stop() — 새 명령을 큐에 넣지 않음(CANCELLED)
+        self._consumer_done = False                        # uplink-in 이 끝남 — 이 뒤 낸 cmd_result 는 보관함에 바로
+        self.superseded = 0
+        self.cancelled = 0
         self.dup_cmds = 0
         self._post_lock = threading.Lock()                 # ingest POST 하나씩 — 끝 표시(bye)가 보내던 POST 뒤에 가게(B — 챔버K W-25 C1)
         self.bye_sent = False
@@ -153,6 +186,9 @@ class Uplink:
             self._threads.append(t)
 
     def stop(self, timeout: float = 5.0) -> None:
+        with self._cmd_cv:
+            self._closing = True
+            self._cmd_cv.notify_all()
         self._stop.set()
         self._wake.set()
         sk = self._sse_sock
@@ -164,6 +200,11 @@ class Uplink:
         t_end = time.monotonic() + timeout
         for t in self._threads:
             t.join(max(0.0, t_end - time.monotonic()))
+        with self._cmd_cv:                                     # 큐에 남은 명령 — 실행하지 않고 CANCELLED(보관함에)
+            left = list(self._cmd_pending)
+            self._cmd_pending.clear()
+        for cmd, _via, _seq in left:
+            self._reply_unrun(cmd, "CANCELLED", "웹 연결 종료(프로그램 종료) — 실행하지 않음")
         self.spool.close()
 
     def status(self) -> dict:
@@ -185,6 +226,12 @@ class Uplink:
 
     # ── 소비자(uplink-in) ──
     def _consume(self, sub) -> None:
+        try:
+            self._consume_loop(sub)
+        finally:
+            self._consumer_done = True
+
+    def _consume_loop(self, sub) -> None:
         while not self._stop.is_set():
             if sub is None:
                 self.resubscribes += 1
@@ -422,27 +469,129 @@ class Uplink:
     # ── 명령(uplink-sse·POST 응답) ──
     def dispatch_command(self, cmd: dict, via: str) -> None:
         """SSE·POST 응답으로 받은 명령. 정지류(URGENT_KINDS — STOP·ALL STOP …)는 받은 스레드에서 바로 실행해 앞 명령을 기다리지
-        않는다. 나머지는 명령 스레드가 받은 순서대로(SSE 읽기·메시지 보내기를 막지 않게)."""
+        않는다 — 실행하기 전에 큐에서 기다리던 같은 대상의 시작류를 STOP_SUPERSEDED 로 끝낸다(D452). 나머지는 명령 스레드가 받은
+        순서대로(SSE 읽기·메시지 보내기를 막지 않게). 멈추는 중이면 큐에 넣지 않고 CANCELLED."""
         if cmd.get("kind") in URGENT_KINDS:
+            if self._will_run(cmd):
+                self._supersede(cmd)
             self.handle_command(cmd, via)
-        else:
-            self._cmd_q.put((cmd, via))
+            return
+        with self._cmd_cv:
+            if not self._closing:
+                self._cmd_pending.append((cmd, via, self._stop_seq))
+                self._cmd_cv.notify()
+                return
+        self._reply_unrun(cmd, "CANCELLED", "웹 연결 종료 중 — 실행하지 않음")
+
+    def _will_run(self, cmd: dict) -> bool:
+        """이 정지류가 실제로 실행되는가(id·형식·만료·이미 처리한 id 아님) — 다시 온 옛 STOP 이 새 START 를 지우지 않게."""
+        cid = cmd.get("id")
+        if not isinstance(cid, str) or not cid or not isinstance(cmd.get("args", {}), dict):
+            return False
+        exp = parse_iso(cmd.get("expiresAt"))
+        if exp is None or self.sys.clock.wall() > exp + float(self.cfg["UPLINK_CLOCK_SKEW_SEC"]):
+            return False
+        with self._cmd_lock:
+            return cid not in self.done_cmds and cid not in self._running_cmds
+
+    def _supersede(self, stop: dict) -> None:
+        """정지류 번호를 올리고(실행 직전 검사용) 큐에서 그 정지가 대신하는 시작류를 빼 STOP_SUPERSEDED 로 끝낸다."""
+        key = _target_key(stop, STOP_TARGETS)
+        if key is None or key == "chamber:?":
+            return
+        with self._cmd_cv:
+            self._stop_seq += 1
+            self._last_stop[key] = (self._stop_seq, stop)
+            keep: "collections.deque" = collections.deque()
+            gone = []
+            for it in self._cmd_pending:
+                (gone if stop_covers(stop, it[0]) else keep).append(it)
+            self._cmd_pending = keep
+        for cmd, _via, _seq in gone:
+            self._reply_unrun(cmd, "STOP_SUPERSEDED", self._sup_detail(stop))
+
+    @staticmethod
+    def _sup_detail(stop: dict) -> str:
+        return f"뒤에 받은 {stop.get('kind')} 를 먼저 실행 — 이 명령은 실행하지 않음"
+
+    def _superseded_since(self, cmd: dict, seq: int) -> Optional[dict]:
+        """큐에 넣은 뒤(번호 seq 뒤) 이 시작류를 대신하는 정지류가 왔으면 그 정지 명령."""
+        tk = _target_key(cmd, START_KINDS)
+        if tk is None:
+            return None
+        with self._cmd_cv:
+            for key in (tk, "*"):
+                got = self._last_stop.get(key)
+                if got is not None and got[0] > seq and stop_covers(got[1], cmd):
+                    return got[1]
+        return None
+
+    def _reply_unrun(self, cmd: dict, code: str, detail: str) -> Optional[dict]:
+        """실행하지 않은 명령의 cmd_result(STOP_SUPERSEDED·CANCELLED) — 같은 id 는 한 번만(이미 처리했으면 그 결과를 다시).
+        uplink-in 이 이미 끝났으면 보관함에 바로 넣는다(다음 시작 때 웹으로)."""
+        cid = cmd.get("id")
+        if not isinstance(cid, str) or not cid:
+            return None
+        with self._cmd_lock:
+            prev = self.done_cmds.get(cid)
+            if prev is None and cid in self._running_cmds:
+                return None
+            if prev is None:
+                self._running_cmds.add(cid)
+        if prev is not None:
+            env = self.hub.publish("cmd_result", dict(prev))
+            self._spool_direct(env)
+            return prev
+        data = None
+        try:
+            kind, by = str(cmd.get("kind")), str(cmd.get("requestedBy") or "web")
+            res = CmdResult(False, code, detail)
+            env = self.hub.cmd_result(cid, kind, res, Source.WEB, by)
+            data = self.hub.cmd_result_data(cid, kind, res, Source.WEB, by)
+            if code == "STOP_SUPERSEDED":
+                self.superseded += 1
+            else:
+                self.cancelled += 1
+            self._spool_direct(env)
+            return data
+        finally:
+            self._remember(cid, data)
+
+    def _spool_direct(self, env: Optional[dict]) -> None:
+        if not self._consumer_done or not isinstance(env, dict):
+            return
+        try:
+            self.spool.put(env)
+        except Exception as e:                                  # 보관함이 닫혔거나 쓰기 실패 — 로그·기록에는 이미 남음
+            self._note("warn", "UPLINK_SPOOL_ERROR", f"보관함 쓰기 실패: {type(e).__name__}")
+
+    def _remember(self, cid: str, data: Optional[dict]) -> None:
+        with self._cmd_lock:
+            self._running_cmds.discard(cid)
+            if data is not None:
+                self.done_cmds[cid] = data
+                while len(self.done_cmds) > CMD_KEEP:
+                    self.done_cmds.popitem(last=False)
 
     def _cmd_loop(self) -> None:
-        while not self._stop.is_set():
+        while True:
+            with self._cmd_cv:
+                while not self._cmd_pending and not self._stop.is_set():
+                    self._cmd_cv.wait(0.5)
+                if self._stop.is_set():
+                    return                                      # 남은 것은 stop() 이 CANCELLED 로
+                cmd, via, seq = self._cmd_pending.popleft()
             try:
-                cmd, via = self._cmd_q.get(timeout=0.5)
-            except queue.Empty:
-                continue
-            try:
-                self.handle_command(cmd, via)
+                self.handle_command(cmd, via, enq_seq=seq)
             except Exception as e:                              # 명령 하나의 오류가 명령 스레드를 멈추지 않는다
                 self._note("error", "INTERNAL_ERROR", f"웹 명령 처리 오류({via}): {e!r}")
 
-    def handle_command(self, cmd: dict, via: str = "sse") -> Optional[dict]:
+    def handle_command(self, cmd: dict, via: str = "sse", enq_seq: Optional[int] = None) -> Optional[dict]:
         """같은 id 는 한 번만 실행 — 다시 오면 같은 cmd_result 를 다시 보낸다. 만료 → COMMAND_EXPIRED. 돌려주는 값 = cmd_result data.
         _cmd_lock 은 id 확인·기록에만 잡는다 — 명령을 실행하는 동안 다른 명령(정지류)·저널(to_state)이 기다리지 않게(검토 결함 d).
-        같은 id 가 실행 도중 다른 길로 오면 실행하지 않고 None(실행 중인 쪽이 cmd_result 를 낸다)."""
+        같은 id 가 실행 도중 다른 길로 오면 실행하지 않고 None(실행 중인 쪽이 cmd_result 를 낸다).
+        enq_seq = 큐에 넣을 때 정지류 번호 — 그 뒤 이 시작류를 대신하는 정지류가 왔으면 실행하지 않고 STOP_SUPERSEDED(꺼낸 뒤 실행
+        직전 — 큐에서 빼기 직전에 꺼낸 것까지, D452)."""
         cid = cmd.get("id")
         if not isinstance(cid, str) or not cid:
             self._note("warn", "UPLINK_BAD_COMMAND", f"id 없는 웹 명령을 버림({via})")
@@ -470,17 +619,16 @@ class Uplink:
             elif self.sys.clock.wall() > exp + float(self.cfg["UPLINK_CLOCK_SKEW_SEC"]):
                 res = CmdResult(False, "COMMAND_EXPIRED")
                 self.hub.cmd_result(cid, kind, res, Source.WEB, by)
+            elif enq_seq is not None and self._superseded_since(cmd, enq_seq) is not None:
+                res = CmdResult(False, "STOP_SUPERSEDED", self._sup_detail(self._superseded_since(cmd, enq_seq)))
+                self.superseded += 1
+                self.hub.cmd_result(cid, kind, res, Source.WEB, by)
             else:
                 res = self.hub.run_command(kind, args, Source.WEB, cid=cid, by=by)          # cmd_result 는 허브가
             data = self.hub.cmd_result_data(cid, str(kind), res, Source.WEB, by)
             return data
         finally:
-            with self._cmd_lock:
-                self._running_cmds.discard(cid)
-                if data is not None:
-                    self.done_cmds[cid] = data
-                    while len(self.done_cmds) > CMD_KEEP:
-                        self.done_cmds.popitem(last=False)
+            self._remember(cid, data)
 
     # ── 명령 id 기억(5단계 저널) ──
     def to_state(self) -> dict:
