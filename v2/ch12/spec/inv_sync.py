@@ -486,4 +486,18 @@ ITEMS = [
               "v2/tests/test_robot_server.py::test_status_cache_from_disk_age_from_saved_time; v2/tests/test_robot_server.py::test_server_status_cache_too_old_is_e203_and_logged; "
               "v2/tests/test_robot_server.py::test_build_reads_status_cache_max_age",
          status="done", note="D449"),
+    dict(id="SYNC-598", area="sync",
+         desc="RF 연속 ramp-down 중 start() 는 STATE_NOT_ALLOWED 로 거부(공정 단계 E707), 하강은 끝까지(0 W·SET OFF)",
+         v1="device/rf_power.py", v2="v2/ch12/drivers/rf.py",
+         test="v2/tests/test_verify_fixes.py::test_1_rf_start_during_rampdown_rejected_and_rampdown_finishes; "
+              "v2/tests/test_verify_fixes.py::test_1_process_rf_power_set_during_rampdown_is_e707",
+         status="done", note="D450 — v1 start_process 는 하강 중에도 받는다(같은 세대 꼬임)"),
+    dict(id="SYNC-599", area="sync",
+         desc="RF retarget 은 켜진 REF 감시(ref_armed) 유지, Ref.p 대기 중 retarget 거부 — 공정 중 값 바꾸기 ADJUST_NOT_APPLICABLE",
+         v1="device/rf_power.py(v1 에 공정 중 목표 바꾸기 없음)", v2="v2/ch12/drivers/rf.py; v2/ch12/process_adjust.py",
+         test="v2/tests/test_verify_fixes.py::test_2_retarget_above_blind_threshold_keeps_ref_watch; "
+              "v2/tests/test_verify_fixes.py::test_2_retarget_rejected_while_ref_waiting; "
+              "v2/tests/test_verify_fixes.py::test_2_retarget_not_armed_yet_arms_like_start; "
+              "v2/tests/test_verify_fixes.py::test_2_process_adjust_rf_power_rejected_while_ref_waiting",
+         status="done", note="D451"),
 ]

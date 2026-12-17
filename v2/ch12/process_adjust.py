@@ -146,6 +146,11 @@ class AdjustMixin:
             live = bool(past) and self._apply_live(ai, v, old, source, by)   # 내림·중간값 없음 — 바로(예전과 같음)
             self._rec(device, item, old, v, source, "applied" if live else "scheduled", None, by)
             return None
+        busy = self._live_busy(ai) if past else None
+        if busy:                                            # 지금 블록에 쓸 수 없는 때 — 받으면 '예약'으로만 남는다(D451)
+            self.reject_detail = busy
+            self._rec(device, item, old, v, source, "rejected", "ADJUST_NOT_APPLICABLE", by)
+            return "ADJUST_NOT_APPLICABLE"
         for s in fut:
             self._set_step_value(s, v)
         self.overrides[ai.key] = v
@@ -178,6 +183,15 @@ class AdjustMixin:
             return float(self.cfg[k])
         except Exception:
             return None
+
+    def _live_busy(self, ai) -> Optional[str]:
+        """지금 블록의 장비가 새 값을 받을 수 없는 때의 거부 글(없으면 None). RF 연속 Ref.p 안정화 대기 중 — 대기 판정이 목표에
+        걸려 있어 드라이버 retarget 이 거부한다(D451)."""
+        if ai.key == "rf.power":
+            d = self.actions.rf
+            if d is not None and getattr(d, "running", False) and getattr(d, "state", "") == "REF_P_WAITING":
+                return "RF Ref.p(반사파) 안정화 대기 중 — 대기가 끝난 뒤 다시"
+        return None
 
     def _apply_live(self, ai, v: float, old: Any, source: str, by: Optional[str]) -> bool:
         a, key = self.actions, ai.key

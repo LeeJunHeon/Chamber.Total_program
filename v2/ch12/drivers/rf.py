@@ -17,6 +17,8 @@ v1 이 실제로 쓰던 값: RFPowerAsync 는 cfg 없이 생성 → config_commo
   MAINTAINING: 오차가 연속 2회면 ±0.1 W.
 - stop(): 마지막 전송값에서 RF_RAMP_STEP 씩 CHAMBER_RF_CONT_RAMPDOWN_INTERVAL_MS(1 s) 마다 WRITE(검증 없음) → 0 →
   0 W 확인 → SET OFF(plc_power.ZeroThenOff) → power_off_finished. 쓰기는 safety 요청.
+  ramp-down 중 start() 는 STATE_NOT_ALLOWED 로 거부하고 하강은 끝까지 간다(D450 — 받으면 하강 사슬이 끊기고 ramping_down 이 남았다).
+- retarget(공정 중 목표): 켜진 REF 감시는 그대로, Ref.p 대기 중에는 거부(D451).
 안전장치 A~D(v1 main 3c45884 — 일반 모드만, 각각 설정으로 끔. 끄면 예전 동작)
 - A 요구값 상한 = min(운전 상한, max(목표 × RF_FOLLOW_MAX_RATIO, 목표 + RF_FOLLOW_MIN_MARGIN_W)). 램프·보정 값이 상한을 넘지 않고,
   상한에 닿은 채 FWD < 목표 − 허용오차 가 RF_FOLLOW_WAIT_S 초 이어지면 실패(Ref.p 대기·일시정지 중에는 시간을 진행하지 않음).
@@ -309,17 +311,23 @@ class RfPower:
         self._write_raw(self.xform_write(power_w), cb, kind="safety")
 
     def retarget(self, target_power: float) -> Optional[float]:
-        """공정 중 새 목표(PROCESS_ADJUST 지금 블록) — start() 와 같은 제한·반사파 감시 시작 조건·카운터 0. 적용한 목표를 돌려준다.
-        운전 상한을 넘으면 바꾸지 않고 None(R — 공정 중 값 바꾸기가 먼저 거부하지만 드라이버도 한 번 더)."""
+        """공정 중 새 목표(PROCESS_ADJUST 지금 블록) — start() 와 같은 제한·카운터 0. 적용한 목표를 돌려준다.
+        운전 상한을 넘거나 Ref.p 안정화 대기(REF_P_WAITING) 중이면 바꾸지 않고 None(공정 중 값 바꾸기가 먼저 거부하지만 드라이버도
+        한 번 더). 반사파 감시(ref_armed)는 이미 켜져 있으면 그대로, 아니면 start() 와 같은 조건으로 켠다."""
         bad = self.over_limit(target_power)
         if bad:
             self._status(f"RF 새 목표 거부: {bad}")
+            return None
+        if self.state == "REF_P_WAITING":                # 반사파 안정화 대기 중 — 대기 판정(한계·이전 상태)이 목표에 걸려 있다
+            self._status(f"RF 새 목표 거부: Ref.p 안정화 대기 중 ({float(target_power):g} W) — 대기가 끝난 뒤 다시")
             return None
         self.target_power = float(max(0.0, min(self.c("RF_MAX_POWER"), float(target_power))))
         self.low_power_n = 0
         self.blind_reach_ts = None
         th = self.c("RF_BLIND_RAMP_FWD_THRESHOLD_W")
-        self.ref_armed = self.direct or th <= 0.0 or self.target_power <= th
+        # 이미 켜진 REF 감시는 끄지 않는다 — 다시 계산하면 MAINTAINING 중 목표를 Blind 임계 위로 올릴 때 REF 감시·비율 한계(B)가
+        # 런 끝까지 꺼진다(Blind 단계는 시작 때만 지나간다). 아직 안 켜졌으면 start() 와 같은 조건으로 켠다
+        self.ref_armed = self.ref_armed or self.direct or th <= 0.0 or self.target_power <= th
         self._guards_reset()                          # A·C 누적은 새 목표 기준으로 처음부터
         if hasattr(self, "sent_target_reached"):
             self.sent_target_reached = False
@@ -355,6 +363,10 @@ class RfPower:
         done = on_done or (lambda r: None)
         if self.running:
             self._status("경고: RF 파워가 이미 동작 중입니다.")
+            done("STATE_NOT_ALLOWED")
+            return
+        if self.ramping_down:                                # 하강 중 — 받으면 세대만 올라 하강 사슬이 끊기고(ramping_down 은 남음)
+            self._status("경고: RF 파워 ramp-down 중 — 끝난 뒤 다시 시작하세요.")   # SET ON 이 실패하면 중간 출력·SET 래치가 남는다
             done("STATE_NOT_ALLOWED")
             return
         bad = self.over_limit(target_power)

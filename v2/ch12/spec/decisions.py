@@ -1130,3 +1130,19 @@ DECISIONS += [
                "v2/ch12/web_schema.py(묶음 22); v2/tests/test_robot_server.py"),
 ]
 
+
+DECISIONS += [
+    dict(id="D450", title="2026-12-17 RF 연속 ramp-down 중 start() 거부(STATE_NOT_ALLOWED — 공정 단계 E707)",
+         decision="하강 중(ramping_down)에 온 start() 는 SET ON 을 보내지 않고 STATE_NOT_ALLOWED 로 거부한다 — 하강은 끝까지(0 W·SET OFF). "
+                  "전: 받아서 세대만 올려 하강 사슬이 끊기고 ramping_down 이 남았다. 그 뒤 SET ON 이 실패하면 중간 출력·SET 래치가 남고 "
+                  "stop() 은 'ramping_down 이고 running 아님'이라 바로 돌아왔다. 공정의 RF 켜기 단계는 거부 사유로 E707 실패(_start_failed).",
+         reason="사용자 지시 2026-12-17(결함 1)", confirm=False,
+         where="v2/ch12/drivers/rf.py; v2/tests/test_verify_fixes.py"),
+    dict(id="D451", title="2026-12-17 RF retarget 은 켜진 REF 감시를 끄지 않음·Ref.p 대기 중 retarget 거부",
+         decision="retarget 은 ref_armed 를 다시 계산하지 않고 '이미 켜졌으면 그대로, 아니면 start() 와 같은 조건'으로. 전: MAINTAINING 중 "
+                  "목표를 Blind 임계(70 W) 위로 올리면 False 로 바뀌어 REF 감시·목표 도달 뒤 비율 한계(B)가 런 끝까지 꺼졌다(Blind 단계는 "
+                  "시작 때만 지나간다). Ref.p 안정화 대기(REF_P_WAITING) 중 retarget 은 None(거부) — 공정 중 값 바꾸기는 바꾸기 전에 "
+                  "ADJUST_NOT_APPLICABLE('RF Ref.p(반사파) 안정화 대기 중 — 대기가 끝난 뒤 다시')로 거부한다(받으면 '예약'으로만 남았다).",
+         reason="사용자 지시 2026-12-17(결함 2)", confirm=False,
+         where="v2/ch12/drivers/rf.py; v2/ch12/process_adjust.py(_live_busy); v2/tests/test_verify_fixes.py"),
+]
