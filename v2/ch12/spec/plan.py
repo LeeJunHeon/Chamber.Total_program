@@ -240,4 +240,9 @@ PROGRESS = [
     ("20", "done", "2026-12-15 v1 main da1986e 맞추기(v1 커밋 5개 — CH2 건·RF 연속 순서·use_thickness·RF 연속 보호·Power Select 자동)·"
             "비교 기준(V1_BASE·골든·v1_main 사본·설정 변환 오류 0)·검토 결함 고침(D440~D448)·로봇 상태 캐시 나이 상한(D449), 웹 묶음 22·노트북 화면",
      "실장비에서 RF 연속 보호 4가지·정리 중 DC/RF 끄기 확인·SET ON 실패 처리 관찰, ch12-web 웹 main 병합·NAS 배포(사람)"),
+    ("21", "done", "2026-12-17 수정 검증 결함 1~10 고침(D450~D459): RF 연속 하강 중 시작 거부·retarget REF 감시 유지, uplink 정지류가 "
+            "큐의 시작류를 STOP_SUPERSEDED·종료 때 CANCELLED, worker 입력 비우기 오류·실행 중 요청 결과·상시 worker 다시 시작·죽은 worker 의 "
+            "not_before, INTERNAL_ERROR 60 s 묶음·1초 행 끊김 S37 처럼, E908 writer 연결·삼킨 쓰기 실패 notice, 히터 종료 결과, 재시작 정리 "
+            "부분별 감싸기, power_on 블록 설명 순서 — 웹 묶음 23·포털 origin/main(다크 모드) 병합·노트북 화면",
+     "실장비에서 worker 오류 뒤 다시 시작·1초 행 끊김 중단·히터 종료 실패 표시 관찰, ch12-web 웹 main 병합·NAS 배포(사람)"),
 ]
