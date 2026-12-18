@@ -16,8 +16,10 @@ ig.py — asyncio 기반 IG(이온/진공 게이지) 컨트롤러 (MOXA NPort TC
 from __future__ import annotations
 from dataclasses import dataclass
 from collections import deque
-from typing import Optional, Callable, Deque, AsyncGenerator, Literal
+from typing import Optional, Callable, Deque, AsyncGenerator, Literal, Awaitable
 import asyncio, time, contextlib, socket
+import logging
+import weakref
 
 from lib import config_common as cfgc
 from lib import config_ch2 as cfg_default  # ✅ 기존 동작 유지용 기본 cfg(원하면 ch1 인스턴스는 config_ch1을 넘겨주면 됨)
@@ -45,6 +47,155 @@ class Command:
     tag: str
     retries_left: int
     allow_no_reply: bool
+
+# =========================
+#  수동 점유 등록부 (IgManualService) — 엔드포인트(host, port)별
+# =========================
+# 같은 MOXA 포트에 TCP 가 동시에 2개 열리지 않게 한다. 수동 IG 가 포트를 쥐고 있을 때
+# 다른 AsyncIG 가 연결하려 하면(start() / 임시 TCP SIG 0) 수동 쪽 release 를 먼저 끝내고 진행한다.
+# 점유가 없으면 아무 일도 하지 않는다(수정 전과 같음).
+_log = logging.getLogger(__name__)
+
+
+def normalize_endpoint(host: object, port: object) -> tuple[str, int]:
+    """엔드포인트 비교용 정규화(앞뒤 공백 제거·소문자, 포트 정수)."""
+    return (str(host or "").strip().lower(), int(port or 0))
+
+
+@dataclass
+class ManualClaim:
+    """수동 점유 1건. release = 정상 양보(끄고 닫기, async), force = 즉시 강제 종료(동기, 명령 더 안 보냄)."""
+    owner: "AsyncIG"
+    release: Callable[[], Awaitable[None]]
+    force: Callable[[str], None]
+    release_task: Optional[asyncio.Task] = None
+
+
+_MANUAL_CLAIMS: dict[tuple[str, int], ManualClaim] = {}
+_KNOWN_IGS: "weakref.WeakSet[AsyncIG]" = weakref.WeakSet()     # 한 번이라도 연결을 시도한 인스턴스
+_SILENCED_IGS: "weakref.WeakSet[AsyncIG]" = weakref.WeakSet()  # 강제 종료된 수동 인스턴스(더 연결·송신 안 함)
+
+
+def manual_yield_timeout_s() -> float:
+    """양보 상한(초) — config_common.IG_MANUAL_YIELD_TIMEOUT_S(common 키, 채널 복사본은 보지 않음)."""
+    try:
+        v = float(getattr(cfgc, "IG_MANUAL_YIELD_TIMEOUT_S", 2.5))
+    except (TypeError, ValueError):
+        v = 2.5
+    return v if v > 0 else 2.5
+
+
+def register_manual_claim(owner: "AsyncIG", release: Callable[[], Awaitable[None]],
+                          force: Callable[[str], None]) -> bool:
+    """owner 의 엔드포인트에 수동 점유를 건다. 다른 점유가 있으면 False(동기 — 호출부 확인과 사이에 await 없음)."""
+    ep = owner.endpoint()
+    cur = _MANUAL_CLAIMS.get(ep)
+    if cur is not None and cur.owner is not owner:
+        return False
+    _MANUAL_CLAIMS[ep] = ManualClaim(owner=owner, release=release, force=force)
+    _KNOWN_IGS.add(owner)
+    return True
+
+
+def silence_instance(ig: "AsyncIG") -> None:
+    """수동 인스턴스를 끝냈다고 표시 — 이후 start()·임시 TCP SIG 0 을 하지 않는다(세션마다 새 인스턴스를 쓴다)."""
+    _SILENCED_IGS.add(ig)
+
+
+def unregister_manual_claim(owner: "AsyncIG") -> None:
+    """owner 가 건 점유를 모두 푼다(없으면 아무 일 없음)."""
+    for ep, c in list(_MANUAL_CLAIMS.items()):
+        if c.owner is owner:
+            _MANUAL_CLAIMS.pop(ep, None)
+
+
+def manual_claim_owner(endpoint: tuple[str, int]) -> Optional["AsyncIG"]:
+    """엔드포인트의 수동 점유 인스턴스(없으면 None)."""
+    c = _MANUAL_CLAIMS.get(normalize_endpoint(*endpoint))
+    return c.owner if c else None
+
+
+def endpoint_in_use_by_others(endpoint: tuple[str, int], exclude: Optional["AsyncIG"] = None) -> bool:
+    """수동 인스턴스(exclude)가 아닌 AsyncIG 가 이 엔드포인트로 세션(워치독·연결·양보 대기)을 갖고 있으면 True."""
+    ep = normalize_endpoint(*endpoint)
+    for ig in list(_KNOWN_IGS):
+        if ig is exclude or ig in _SILENCED_IGS:
+            continue
+        try:
+            if ig.endpoint() == ep and ig.session_active():
+                return True
+        except Exception as e:  # 접근자 실패는 '사용 중'으로 본다(안전 쪽)
+            _log.warning("IG 세션 확인 실패 → 사용 중으로 봄: %r", e)
+            return True
+    return False
+
+
+def _force_manual_claim(claim: ManualClaim, why: str) -> None:
+    """점유를 즉시 강제로 끝낸다(동기): 진행 중 release 취소 → force(연결 강제 종료·송신 금지) → 등록 해제."""
+    t = claim.release_task
+    if t is not None and not t.done() and t is not asyncio.current_task():
+        t.cancel()
+    try:
+        claim.force(why)
+    except Exception as e:
+        _log.error("수동 IG 강제 종료 콜백 실패(%s): %r", why, e)
+    finally:
+        try:
+            claim.owner.manual_force_close()      # 콜백이 무엇을 했든 점유 인스턴스는 반드시 끊는다(멱등)
+        except Exception as e:
+            _log.error("수동 IG 연결 강제 종료 실패(%s): %r", why, e)
+        if _MANUAL_CLAIMS.get(claim.owner.endpoint()) is claim:
+            _MANUAL_CLAIMS.pop(claim.owner.endpoint(), None)
+
+
+async def _run_manual_release(claim: ManualClaim) -> None:
+    """정상 양보를 상한 안에서 실행. 상한을 넘기거나 실패하면 강제 종료. 끝나면 점유는 반드시 풀려 있다."""
+    cap = manual_yield_timeout_s()
+    try:
+        await asyncio.wait_for(claim.release(), cap)
+    except asyncio.TimeoutError:
+        _force_manual_claim(claim, f"양보 상한 {cap:g}초 초과")
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        _log.error("수동 IG 양보 실패 → 강제 종료: %r", e)
+        _force_manual_claim(claim, f"양보 실패: {e!r}")
+    finally:
+        if _MANUAL_CLAIMS.get(claim.owner.endpoint()) is claim:
+            _force_manual_claim(claim, "양보 뒤 점유가 남음")
+
+
+async def _manual_gate_before_connect(ig: "AsyncIG", oneshot_s: float = 0.0) -> bool:
+    """연결 전 관문(start() 맨 앞·임시 TCP SIG 0 앞). False = 이 인스턴스는 연결하지 않는다(강제 종료된 수동).
+    oneshot_s > 0(임시 TCP 경로): 통과한 뒤 그 시간 동안 session_active() 가 True — 그 사이 수동 ON 이 접속하지 않게.
+    다른 인스턴스의 수동 점유가 있으면 그 release 를 시작(중복 없이 1개)하고 상한까지 기다린 뒤 진행한다.
+    release 는 shield — 호출 쪽이 타임아웃으로 취소돼도 release 는 끝까지 간다(자체 상한 있음)."""
+    if ig in _SILENCED_IGS:
+        return False
+    _KNOWN_IGS.add(ig)
+    ep = ig.endpoint()
+    claim = _MANUAL_CLAIMS.get(ep)
+    if claim is None or claim.owner is ig:
+        if oneshot_s > 0:
+            ig._oneshot_until = time.monotonic() + oneshot_s
+        return True
+    cap = manual_yield_timeout_s()
+    ig._manual_yield_pending = getattr(ig, "_manual_yield_pending", 0) + 1
+    try:
+        t = claim.release_task
+        if t is None or t.done():
+            t = asyncio.get_running_loop().create_task(_run_manual_release(claim), name="IGManualRelease")
+            claim.release_task = t
+        try:
+            await asyncio.wait_for(asyncio.shield(t), cap)
+        except asyncio.TimeoutError:
+            _force_manual_claim(claim, f"양보 상한 {cap:g}초 초과")
+    finally:
+        ig._manual_yield_pending = max(0, getattr(ig, "_manual_yield_pending", 1) - 1)
+    if oneshot_s > 0:
+        ig._oneshot_until = time.monotonic() + oneshot_s
+    return True
+
 
 # =========================
 #  IG asyncio 컨트롤러
@@ -170,6 +321,10 @@ class AsyncIG:
     # ---------------------------
     async def start(self):
         """워치독/커맨드 워커 시작. (연결은 워치독이 담당)"""
+
+        # ✅ 수동 IG 점유가 있으면 먼저 비켜 받는다(없으면 아무 일 없음). 강제 종료된 수동 인스턴스는 연결하지 않음
+        if not await _manual_gate_before_connect(self):
+            return
 
         # ✅ Apply 후 값 변경이 start/connect 시점에 반영되도록
         self._reload_cfg_cached()
@@ -1103,6 +1258,11 @@ class AsyncIG:
                 await self._emit_status(f"IG OFF 전송 실패(online): {e!r}")
 
         # 2) 오프라인: 임시 TCP one-shot
+        # ✅ 임시 TCP 도 같은 관문 — 수동 IG 가 포트를 쥐고 있으면 먼저 비켜 받는다(강제 종료된 수동 인스턴스는 보내지 않음)
+        _oneshot_s = (max(0.5, float(self._cfg_get("IG_CONNECT_TIMEOUT_S", 3.0))) + self._drain_timeout_s
+                      + max(0, int(wait_gap_ms)) / 1000.0 + 1.0)
+        if not await _manual_gate_before_connect(self, oneshot_s=_oneshot_s):
+            return False
         try:
             # 2) 오프라인: 임시 TCP one-shot
             host, port = self._resolve_endpoint()
@@ -1180,6 +1340,7 @@ class AsyncIG:
 
     async def _emit_pressure(self, p: float):
         self._last_pressure = p
+        self._last_pressure_mono = time.monotonic()   # ✅ 읽기 전용 접근자(last_pressure_info)용
         self._q_put_event_nowait(IGEvent(kind="pressure", pressure=p))
 
     async def _emit_base_reached(self, pressure: Optional[float] = None):
@@ -1232,16 +1393,16 @@ class AsyncIG:
 
 
     # === IGControllerLike 호환용 얇은 쉼(옵션) ===
-    async def ensure_on(self) -> None:
+    async def ensure_on(self, attempts: int = 5) -> None:
         """
         IGControllerLike.ensure_on 구현:
         - 워치독/워커가 안 떠 있으면 start()
-        - 'SIG 1'을 보내 'OK' 응답을 확인
+        - 'SIG 1'을 보내 'OK' 응답을 확인 (attempts: 시도 횟수, 기본 5 — 예전과 같음)
         """
         # 워치독/워커 보장
         await self.start()
 
-        ok = await self._send_and_expect_ok("SIG 1", tag="[ensure_on]", retries=5)
+        ok = await self._send_and_expect_ok("SIG 1", tag="[ensure_on]", retries=attempts)
         if not ok:
             raise RuntimeError("SIG 1 failed (ensure_on)")
 
@@ -1269,6 +1430,64 @@ class AsyncIG:
         except Exception:
             raise RuntimeError(f"parse error: {line!r}")
         
+    # =============== 읽기 전용 접근자 · 수동(IgManualService)용 얇은 메서드 ===============
+    def endpoint(self) -> tuple[str, int]:
+        """현재 엔드포인트(정규화)."""
+        return normalize_endpoint(*self._resolve_endpoint())
+
+    def session_active(self) -> bool:
+        """세션 활성: 워치독·명령 워커·리더가 살아 있거나, 연결 중·정리 중·임시 TCP 진행 중이거나, 수동 양보를 기다리는 중."""
+        for t in (self._watchdog_task, self._cmd_worker_task, self._reader_task):
+            if t is not None and not t.done():
+                return True
+        if self._cleaning or time.monotonic() < getattr(self, "_oneshot_until", 0.0):
+            return True                     # 정리 중·임시 TCP SIG 0 진행 중
+        return bool(self._connected) or getattr(self, "_manual_yield_pending", 0) > 0
+
+    def is_base_waiting(self) -> bool:
+        """wait_for_base_pressure 진행 중이면 True."""
+        return bool(self._waiting_active)
+
+    def last_pressure_info(self) -> tuple[Optional[float], Optional[float]]:
+        """(마지막 압력 Torr, 읽은 시각 time.monotonic()) — 없으면 (None, None)."""
+        if self._last_pressure is None:
+            return None, None
+        return self._last_pressure, getattr(self, "_last_pressure_mono", None)
+
+    async def send_off(self) -> bool:
+        """SIG 0 최선 송신(응답은 안 기다림 — ensure_off 와 같은 경로). True = 보냄, False = 못 보냄."""
+        return bool(await self._send_off_best_effort(wait_gap_ms=300))
+
+    async def read_rdi_line(self, timeout_ms: Optional[int] = None) -> Optional[str]:
+        """RDI 1회 — 응답 원문 1줄(None = 무응답). 이벤트 큐에는 [SEND]/[RECV] status 만 남는다(구독자 없으면 버려짐)."""
+        if timeout_ms is None:
+            timeout_ms = int(self._cfg_get("IG_TIMEOUT_MS", 3000))
+        line = await self._send_and_wait_line("RDI", tag="[MANUAL RDI]", timeout_ms=int(timeout_ms), retries=0)
+        return line.strip() if line is not None else None
+
+    def manual_force_close(self) -> None:
+        """수동 인스턴스 강제 종료(동기): 모든 태스크 취소, TCP 즉시 끊기(abort), 이후 연결·송신 금지."""
+        _SILENCED_IGS.add(self)
+        self._want_connected = False
+        self._waiting_active = False
+        self._suspend_reignite = True
+        cur = asyncio.current_task()
+        for t in (self._polling_task, self._bg_poll_task, self._cmd_worker_task,
+                  self._watchdog_task, self._reader_task):
+            if t is not None and not t.done() and t is not cur:
+                t.cancel()
+        w = self._writer
+        if w is not None:
+            tr = getattr(w, "transport", None)
+            if tr is not None:
+                with contextlib.suppress(Exception):
+                    tr.abort()
+        self._connected = False
+        self._writer = None
+        self._reader = None
+        self._cmd_q.clear()
+        self._inflight = None
+
     # ====================== Nport 시리얼 해제 함수 ======================
     # _last_reset_mono: float = 0.0  # 클래스 차원 쿨다운 기록
 

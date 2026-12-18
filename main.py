@@ -549,6 +549,11 @@ class MainWindow(QWidget):
         self.thickness_panels = {}
         self._init_thickness(1)
         self._init_thickness(2)
+
+        # ✅ IG 수동 ON/OFF·실시간 압력(IG_MANUAL_ENABLED=false 면 아무것도 만들지 않음)
+        self.ig_manual_services = {}
+        self.ig_panel = None
+        self._init_ig_manual()
         self._layout_side_panels()
 
         # ✅ PC ↔ Main Process 로그 연동 콜백 등록
@@ -1454,10 +1459,61 @@ class MainWindow(QWidget):
             with contextlib.suppress(Exception):
                 self._broadcast_log("THICKNESS", f"CH{ch} 두께 모니터 초기화 실패: {e!r}")
 
+    def _ig_busy_reason(self, ch: int) -> str:
+        """그 채널 IG 를 공정 쪽이 쓰는 중이면 사유(수동 ON 거부·'공정 사용 중' 표시). 아니면 ''."""
+        rt = self.ch1 if ch == 1 else self.ch2
+        if bool(getattr(rt, "is_busy", False)) or bool(getattr(rt, "is_running", False)):
+            return "공정 중"
+        if runtime_state.is_running("pc", ch):
+            return "Plasma Cleaning 중"
+        if ch == 1 and runtime_state.is_running("tsp"):
+            return "TSP 중"
+        return ""
+
+    def _init_ig_manual(self) -> None:
+        """IG 수동 서비스(채널당 1개)·패널 생성. IG_MANUAL_ENABLED=false 면 아무것도 만들지 않는다.
+        수동은 전용 AsyncIG 를 세션마다 새로 만든다(공유 ig1/ig2 는 읽기만) — 공정 로그·DataLogger 에 섞이지 않는다."""
+        if not bool(getattr(cfgc, "IG_MANUAL_ENABLED", True)):
+            return
+        try:
+            from controller.ig_manual_service import IgManualService
+            from ui.ig_panel import IgPanel
+            for ch in (1, 2):
+                rt = self.ch1 if ch == 1 else self.ch2
+                shared = self.ig1 if ch == 1 else self.ig2
+                cfg_mod = config_ch1 if ch == 1 else config_ch2
+
+                def _read_bit(key, _rt=rt):
+                    plc = getattr(_rt, "plc", None)
+                    if plc is None:
+                        raise RuntimeError("PLC 없음")
+                    return plc.read_bit(key)
+
+                svc = IgManualService(
+                    ch, shared_ig=shared, cfg_mod=cfg_mod,
+                    busy_reason=lambda _ch=ch: self._ig_busy_reason(_ch),
+                    read_bit=_read_bit,
+                    log_side=lambda m, _rt=rt: _rt.append_side_log("IG", m),
+                    log_chamber=lambda m, _rt=rt: _rt.append_log("IG", m),
+                )
+                self.ig_manual_services[ch] = svc
+            panel = IgPanel(self.ig_manual_services, parent=self)
+            panel.show()
+            for svc in self.ig_manual_services.values():
+                svc.add_listener(panel.update_status)
+                svc.start(self._loop)
+            self.ig_panel = panel
+        except Exception as e:
+            self.ig_manual_services = {}
+            self.ig_panel = None
+            with contextlib.suppress(Exception):
+                self._broadcast_log("IG", f"IG 수동 패널 초기화 실패 — 기능 끔: {e!r}")
+
     def _layout_side_panels(self) -> None:
-        """MainWindow 오른쪽 패널(CH2 히터·두께) 위치와 창 크기를 한 곳에서 정한다.
+        """MainWindow 오른쪽 패널(CH2 히터·두께·IG 수동) 위치와 창 크기를 한 곳에서 정한다.
         히터 패널이 있으면 (1086, 10), 두께 패널은 그 밑(1086, 10+히터 높이+10) — 히터가 없으면 (1086, 10).
-        두께 패널이 없으면 창 크기를 건드리지 않는다(히터만이면 _init_ch2_heater 가 정한 크기 그대로)."""
+        IG 패널은 두께 패널 밑(없으면 그 자리로 올라감).
+        두께·IG 패널이 모두 없으면 창 크기를 건드리지 않는다(히터만이면 _init_ch2_heater 가 정한 크기 그대로)."""
         try:
             x, y, w = 1086, 10, 0
             hp = getattr(self, "heater_panel", None)
@@ -1470,7 +1526,13 @@ class MainWindow(QWidget):
                 tp.setGeometry(QRect(x, y, T_W, T_H))
                 y += T_H + 10
                 w = max(w, T_W)
-            if tp is not None:                       # 히터만 있으면 _init_ch2_heater 의 창 크기 그대로
+            igp = getattr(self, "ig_panel", None)
+            if igp is not None:
+                from ui.ig_panel import PANEL_W as I_W, PANEL_H as I_H
+                igp.setGeometry(QRect(x, y, I_W, I_H))
+                y += I_H + 10
+                w = max(w, I_W)
+            if tp is not None or igp is not None:    # 히터만 있으면 _init_ch2_heater 의 창 크기 그대로
                 self.resize(x + w + 12, max(1010, y))
         except Exception as e:
             with contextlib.suppress(Exception):
@@ -1511,6 +1573,18 @@ class MainWindow(QWidget):
         for _lg in list(getattr(self, "mfc_state_loggers", None) or []):
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await asyncio.wait_for(_lg.stop(), timeout=3.0)
+
+        # 3-2) IG 수동 정리(수동 ON 이면 SIG 0 + 연결 종료, 채널당 상한 3초) — 런타임 정리(cancel_wait)·PLC 닫기 전에
+        for _ims in list((getattr(self, "ig_manual_services", None) or {}).values()):
+            try:
+                await asyncio.wait_for(_ims.shutdown(timeout=3.0), timeout=4.0)
+            except (Exception, asyncio.CancelledError) as e:
+                with contextlib.suppress(Exception):
+                    self._system_log_append("IG", f"IG 수동 정리 실패: {type(e).__name__}")
+        with contextlib.suppress(Exception):
+            _igp = getattr(self, "ig_panel", None)
+            if _igp is not None:
+                _igp.shutdown()
 
         # 4) 런타임 종료
         for rt in (

@@ -171,6 +171,16 @@ IG_FIRST_READ_DELAY_MS = 5000             # (선택) SIG 1 후 첫 RDI 전 대�
 PROCESS_IG_POLL_INTERVAL_MS = 1000        # 스퍼터 base 대기 RDI 주기(ms) — 도달 전 폴링과 유지 측정 모두. IG_POLLING_INTERVAL_MS 와 별개
 PROCESS_BASE_PRESSURE_HOLD_S = 20.0       # 목표 도달 뒤 IG 를 켠 채 계속 읽는 시간(초). 마지막 값이 Base Pressure. 0 이하 = 유지 측정 없음(예전 동작)
 
+# IG 수동 ON/OFF·실시간 압력(IgPanel, controller/ig_manual_service.py) — common 키(서비스가 config_common 을 직접 읽음)
+#  공정·Plasma Cleaning·TSP 가 IG 를 쓰려 하면 수동은 스스로 끄고(SIG 0) 연결을 닫아 넘겨준다
+IG_MANUAL_ENABLED = True                  # False = 수동 서비스·패널을 만들지 않음
+IG_MANUAL_POLL_INTERVAL_MS = 1000         # 수동 ON 중 RDI 주기(ms)
+IG_MANUAL_REQUIRE_MAIN_VALVE = True       # ON 조건·ON 중 감시: Main Valve 열림(M_V_{ch}_SW AND M_V_{ch}_인터락)
+IG_MANUAL_GUARD_PERIOD_S = 5.0            # ON 중 Main Valve 재확인 주기(초). 닫힘이거나 PLC 읽기 3회 연속 실패면 자동 OFF
+IG_MANUAL_NO_REPLY_OFF_S = 30.0           # 무응답이 이만큼 이어지면 SIG 0 을 보내고 '통신 끊김 — OFF 미확인'. 공정 사용 중 표시 압력의 '오래된 값' 기준도 같음
+IG_MANUAL_YIELD_TIMEOUT_S = 2.5           # 공정 쪽이 연결할 때 수동이 비켜 주는 상한(초). 넘기면 TCP 강제 종료 후 넘김
+                                          #  ⚠ Plasma Cleaning 프리플라이트 IG connect 한도(PC_PREFLIGHT_DEVICE_CONNECT_TIMEOUT_S=3초)보다 작아야 함
+
 
 # ======================================================================
 # RF Power 보정 및 제어 설정(공통)

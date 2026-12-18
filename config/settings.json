@@ -81,6 +81,12 @@
     "IG_REIGNITE_BACKOFF_MS": [2000, 5000, 10000],  // 재점등 실패 시 재시도 간격 (ms)
     "IG_DRAIN_TIMEOUT_S": 2.0,             // 데이터 전송 완료 대기 (초)
     "IG_FIRST_READ_DELAY_MS": 5000,        // IG ON 후 첫 읽기까지 대기 (ms)
+    "IG_MANUAL_ENABLED": true,             // IG 수동 ON/OFF·실시간 압력 패널 사용
+    "IG_MANUAL_POLL_INTERVAL_MS": 1000,    // 수동 ON 중 압력 읽기 주기 (ms)
+    "IG_MANUAL_REQUIRE_MAIN_VALVE": true,  // 수동 ON 은 Main Valve 열림일 때만, 닫히면 자동 OFF
+    "IG_MANUAL_GUARD_PERIOD_S": 5.0,       // 수동 ON 중 Main Valve 재확인 주기 (초)
+    "IG_MANUAL_NO_REPLY_OFF_S": 30.0,      // 무응답이 이만큼 이어지면 끄고 'OFF 미확인' 표시 (초)
+    "IG_MANUAL_YIELD_TIMEOUT_S": 2.5,      // 공정이 IG 를 쓸 때 수동이 비켜 주는 상한 (초). PC 프리플라이트 3초보다 작게
 
     // ── RF Power (고주파 전원) ──
     // RF 전원의 출력 보정 및 제어 파라미터입니다.
