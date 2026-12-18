@@ -536,6 +536,8 @@
 
     // ── IG 베이스 진공 대기 시간 (CH1 전용) ──
     "IG_WAIT_TIMEOUT": 900,                // 베이스 진공 도달 최대 대기 (초). 900 = 15분
+    "PROCESS_IG_POLL_INTERVAL_MS": 1000,   // 스퍼터 base 대기 중 진공도 읽기 주기 (ms). 도달 전·유지 측정 모두
+    "PROCESS_BASE_PRESSURE_HOLD_S": 20.0,  // 목표 도달 뒤 IG 켠 채 계속 읽는 시간 (초). 마지막 값이 Base Pressure. 0 = 없음
       
     // ── 척(Chuck) 이동 타임아웃 (CH1 전용) ──
     "CHAMBER_CHUCK_MOVE_TIMEOUT_S": 120.0, // 척 이동 최대 대기 (초)
@@ -612,6 +614,8 @@
 
     // ── IG 베이스 진공 대기 시간 (CH2 전용) ──
     "IG_WAIT_TIMEOUT": 900,                // 베이스 진공 도달 최대 대기 (초). 900 = 15분
+    "PROCESS_IG_POLL_INTERVAL_MS": 1000,   // 스퍼터 base 대기 중 진공도 읽기 주기 (ms). 도달 전·유지 측정 모두
+    "PROCESS_BASE_PRESSURE_HOLD_S": 20.0,  // 목표 도달 뒤 IG 켠 채 계속 읽는 시간 (초). 마지막 값이 Base Pressure. 0 = 없음
 
     // ── 척(Chuck) 이동 타임아웃 (CH2 전용) ──
     "CHAMBER_CHUCK_MOVE_TIMEOUT_S": 120.0, // 척 이동 최대 대기 (초)

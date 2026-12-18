@@ -84,6 +84,9 @@ class DataLogger(QObject):
         # 수집 버퍼
         self.process_params: Dict = {}
         self.ig_pressure_readings: List[float] = []
+        # Base Pressure 기록값 — 순서에 의존하지 않게 루프에서 바로 저장(ig_pressure_readings 는 to_thread 로 쌓여 순서 보장 없음)
+        self.ig_base_final: Optional[float] = None   # 유지 측정 최종값(base_reached 이벤트의 pressure)
+        self.ig_last_pressure: Optional[float] = None  # 마지막으로 읽은 IG 값(이벤트 순서 그대로)
 
         self.dc_power_readings: List[float] = []
         self.dc_voltage_readings: List[float] = []
@@ -314,6 +317,8 @@ class DataLogger(QObject):
             self._session_started_at = datetime.now()
 
         self.ig_pressure_readings.clear()
+        self.ig_base_final = None
+        self.ig_last_pressure = None
 
         self.dc_power_readings.clear()
         self.dc_voltage_readings.clear()
@@ -353,6 +358,30 @@ class DataLogger(QObject):
                 self.ig_pressure_readings.append(float(m.group(1)))
         except Exception:
             pass
+
+    def note_ig_pressure(self, pressure: float) -> None:
+        """IG 압력 이벤트 순서 그대로 '마지막으로 읽은 값'을 기억한다(루프에서 바로 호출 — 가벼운 대입만)."""
+        try:
+            self.ig_last_pressure = float(pressure)
+        except (TypeError, ValueError):
+            pass
+
+    def set_ig_base_final(self, pressure: float) -> None:
+        """유지 측정 최종값(base_reached 의 pressure)을 Base Pressure 로 저장한다."""
+        try:
+            self.ig_base_final = float(pressure)
+        except (TypeError, ValueError):
+            pass
+
+    def resolve_base_pressure(self) -> Optional[float]:
+        """기록할 Base Pressure: 유지 측정 최종값 → 마지막으로 읽은 값 → None(호출부가 레시피 값을 씀)."""
+        if self.ig_base_final is not None:
+            return self.ig_base_final
+        if self.ig_last_pressure is not None:
+            return self.ig_last_pressure
+        if self.ig_pressure_readings:          # 이벤트 기록 없이 log_ig_pressure 만 불린 경우(문자열 등) — 마지막 추가값
+            return self.ig_pressure_readings[-1]
+        return None
 
     def notify_shutter_open(self) -> None:
         """Main Shutter 열릴 때 모든 버퍼 초기화 후 수집 시작."""
@@ -520,8 +549,9 @@ class DataLogger(QObject):
         def _avg(seq: List[float]) -> float:
             return (sum(seq) / len(seq)) if seq else 0.0
 
-        # IG는 최소값
-        base_pressure = min(self.ig_pressure_readings) if self.ig_pressure_readings \
+        # IG: 유지 측정 최종값 → 마지막으로 읽은 값 → 레시피 값
+        _bp = self.resolve_base_pressure()
+        base_pressure = _bp if _bp is not None \
                 else float(self.process_params.get("base_pressure", 0.0))
 
         # 사용 플래그

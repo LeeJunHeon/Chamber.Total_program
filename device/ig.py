@@ -107,6 +107,12 @@ class AsyncIG:
         # ★ 최신 base-wait만 cleanup 하도록 토큰 사용
         self._base_wait_token = None
 
+        # ✅ 목표 도달 뒤 유지 측정(hold) — hold_s <= 0 이면 쓰지 않는다(기존 동작)
+        self._hold_s: float = 0.0
+        self._hold_active: bool = False
+        self._hold_start_mono: float = 0.0
+        self._hold_first_p: Optional[float] = None
+
         # ✅ 재점등(자동 ON 재시도) 제어 플래그/카운터
         self._suspend_reignite: bool = False     # 종료/취소 중 재점등 금지
         self._total_reignite_attempts: int = 0   # 누적 재점등 횟수
@@ -198,6 +204,7 @@ class AsyncIG:
             # OFF 보내기 전에 재점등 금지/대기 해제만
             self._waiting_active = False
             self._suspend_reignite = True
+            self._hold_reset()
 
             # 1) OFF direct-write 보장 + 짧은 드레인
             try:
@@ -277,14 +284,31 @@ class AsyncIG:
             cmd_str += self._tx_eol_str
         self._cmd_q.append(Command(cmd_str, on_reply, int(timeout_ms), int(gap_ms), tag, retries_left, allow_no_reply))
 
-    async def wait_for_base_pressure(self, base_pressure: float, interval_ms: Optional[int] = None) -> bool:
+    async def wait_for_base_pressure(
+        self,
+        base_pressure: float,
+        interval_ms: Optional[int] = None,
+        *,
+        hold_s: float = 0.0,
+    ) -> bool:
         """
         IG를 켜고(SIG 1) 목표 압력에 도달할 때까지 폴링(RDI) 후, 도달하면 SIG 0로 끄고 True를 반환.
         시간 초과 시 SIG 0 후 False.
         (진행 중 이벤트는 events() 제너레이터로도 전달)
+
+        hold_s > 0 이면 처음 목표 이하로 읽힌 뒤 IG 를 켠 채 같은 주기(interval_ms)로 RDI 를 계속 읽고,
+        hold_s 가 지난 뒤 처음 읽은 유효한 값이 목표 이하일 때 base_reached(pressure=그 값)를 낸다(유지 측정).
+        hold_s <= 0(기본)이면 예전과 완전히 같다(Plasma Cleaning 은 인자를 주지 않는다).
         """
         if interval_ms is None:
             interval_ms = int(self._cfg_get("IG_POLLING_INTERVAL_MS", 10_000))
+
+        # ✅ 유지 측정 설정(이번 호출 기준) — 상태는 깨끗이 초기화
+        self._hold_reset()
+        try:
+            self._hold_s = max(0.0, float(hold_s or 0.0))
+        except (TypeError, ValueError):
+            self._hold_s = 0.0
 
         # ★ 이번 호출 토큰(세대) 생성
         my_token = object()
@@ -372,8 +396,8 @@ class AsyncIG:
                         pass
                     break
 
-                # 최종 안전망: 하드 타임아웃
-                if time.monotonic() > hard_deadline:
+                # 최종 안전망: 하드 타임아웃 (유지 측정 중이면 그 몫만큼만 늘림 — 아니면 0.0)
+                if time.monotonic() > hard_deadline + self._hold_extra_s():
                     await self._emit_status("하드 타임아웃: 상위 가드에 의해 종료")
                     await self._emit_failed("HardTimeout")
                     self._waiting_active = False
@@ -401,6 +425,7 @@ class AsyncIG:
         self._waiting_active = False
         self._suspend_reignite = True
         self._total_reignite_attempts = 0
+        self._hold_reset()
 
         if self._polling_task:
             self._polling_task.cancel()
@@ -804,18 +829,19 @@ class AsyncIG:
                 if not self._waiting_active:
                     break  # 도달 또는 실패 처리로 종료된 경우
 
-                # 미도달 안내 로그 추가
-                await self._log_wait_again(interval_ms)
+                # 미도달 안내 로그 추가 (유지 측정 중에는 '미도달'이 아니므로 내지 않음)
+                if not self._hold_active:
+                    await self._log_wait_again(interval_ms)
 
-                # 3) 전체 대기 시간 초과 → 실패로 종료
-                if (time.monotonic() - self._wait_start_s) > wait_limit_s:
+                # 3) 전체 대기 시간 초과 → 실패로 종료 (유지 측정 중이면 끝날 수 있게 그 몫만큼만 늘림)
+                if (time.monotonic() - self._wait_start_s) > wait_limit_s + self._hold_extra_s():
                     await self._emit_status(f"시간 초과({wait_limit_s:.1f}s): 목표 압력 미도달")
                     await self._emit_failed("목표 압력 도달 실패")
                     self._waiting_active = False
                     await self._send_off_best_effort(wait_gap_ms=200)
                     break
 
-                # 4) 목표 미도달이면 interval 만큼 기다렸다 다음 RDI 반복
+                # 4) 목표 미도달이면 interval 만큼 기다렸다 다음 RDI 반복 (유지 측정도 같은 주기)
                 await asyncio.sleep(max(0.0, interval_ms / 1000.0))
 
         except asyncio.CancelledError:
@@ -844,7 +870,12 @@ class AsyncIG:
             # ✅ 종료/취소 중에는 재점등 금지
             if not self._waiting_active or self._suspend_reignite:
                 return
-            
+
+            # ✅ 유지 측정 중이면 취소(재점등 뒤 다시 목표 이하가 되면 처음부터)
+            if self._hold_active:
+                self._hold_reset()
+                await self._emit_status("유지 측정 중 IG OFF 응답 → 유지 측정 취소(재점등 후 처음부터)")
+
             max_attempts = int(self._cfg_get("IG_REIGNITE_MAX_ATTEMPTS", 3))
 
             # ✅ 재점등 총 횟수 상한 (예: 3회) 초과 → 즉시 공정 실패 처리
@@ -894,6 +925,11 @@ class AsyncIG:
 
         await self._emit_pressure(pressure)
 
+        # ✅ 유지 측정 사용(hold_s > 0) — 도달/완료 판단은 전부 여기서. hold_s <= 0 이면 아래 기존 경로 그대로
+        if self._hold_s > 0:
+            await self._hold_on_pressure(pressure)
+            return
+
         if pressure <= self._target_pressure:
             await self._emit_status("목표 압력 도달")
             await self._emit_base_reached()
@@ -904,6 +940,62 @@ class AsyncIG:
             # 그냥 정리만 예약하면 cleanup 내에서 SIG 0 보장됨
             asyncio.create_task(self.cleanup())
             return
+
+    # ---------------------------
+    # 내부: 유지 측정(hold) — hold_s > 0 일 때만 쓰인다
+    # ---------------------------
+    def _hold_reset(self) -> None:
+        """유지 측정 진행 상태만 초기화한다(hold_s·주기 설정은 이번 wait 호출 값 유지)."""
+        self._hold_active = False
+        self._hold_start_mono = 0.0
+        self._hold_first_p = None
+
+    def _hold_margin_s(self) -> float:
+        """유지 측정이 끝날 수 있게 hold_s 에 더하는 여유(초): RDI 응답 한도 2회 + 폴링 주기 2회 + 5초."""
+        timeout_s = int(self._cfg_get("IG_TIMEOUT_MS", 3000)) / 1000.0
+        return 2.0 * timeout_s + 2.0 * (max(0, int(self._poll_interval_ms)) / 1000.0) + 5.0
+
+    def _hold_extra_s(self) -> float:
+        """대기 한도에 더할 시간(초). 유지 측정 중일 때만 hold_s + 여유, 아니면 0.0(기존 계산 그대로)."""
+        if not self._hold_active:
+            return 0.0
+        return self._hold_s + self._hold_margin_s()
+
+    async def _hold_on_pressure(self, pressure: float) -> None:
+        """유지 측정 판단(hold_s > 0). 처음 목표 이하 → 시작, hold_s 경과 후 첫 유효값 → 완료/미도달 복귀."""
+        target = self._target_pressure
+        if not self._hold_active:
+            if pressure <= target:
+                self._hold_active = True
+                self._hold_start_mono = time.monotonic()
+                self._hold_first_p = pressure
+                await self._emit_status(
+                    f"목표 압력 도달({pressure:.3e} Torr) → {self._hold_s:g}초 유지 측정 시작"
+                )
+            return
+
+        if (time.monotonic() - self._hold_start_mono) < self._hold_s:
+            return  # 유지 측정 중 — 값은 pressure 이벤트로 이미 나감
+
+        p0 = self._hold_first_p
+        p0_txt = f"{p0:.3e}" if p0 is not None else "?"
+        if pressure <= target:
+            await self._emit_status(f"유지 측정 완료: 최종 {pressure:.3e} Torr (도달 시 {p0_txt} Torr)")
+            self._hold_reset()
+            await self._emit_base_reached(pressure)
+            self._waiting_active = False
+            self._last_wait_success = True
+            self._suspend_reignite = True
+
+            # 기존 도달 처리와 같음 — cleanup 내에서 SIG 0 보장
+            asyncio.create_task(self.cleanup())
+            return
+
+        self._hold_reset()
+        await self._emit_status(
+            f"유지 측정 완료: 최종 {pressure:.3e} Torr > 목표 {target:.3e} Torr (도달 시 {p0_txt} Torr) "
+            f"→ 미도달, 일반 폴링으로 계속 대기"
+        )
 
     async def _try_re_on_with_backoff(self) -> bool:
         """IG OFF → SIG 1 재점등; config의 IG_REIGNITE_BACKOFF_MS 적용."""
@@ -1090,8 +1182,9 @@ class AsyncIG:
         self._last_pressure = p
         self._q_put_event_nowait(IGEvent(kind="pressure", pressure=p))
 
-    async def _emit_base_reached(self):
-        self._q_put_event_nowait(IGEvent(kind="base_reached"))
+    async def _emit_base_reached(self, pressure: Optional[float] = None):
+        """base_reached 이벤트. 유지 측정이면 최종 압력을 pressure 에 싣는다(기존 호출은 None — 예전과 같음)."""
+        self._q_put_event_nowait(IGEvent(kind="base_reached", pressure=pressure))
 
     async def _emit_failed(self, why: str):
         msg = why

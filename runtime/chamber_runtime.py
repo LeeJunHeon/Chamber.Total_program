@@ -1379,9 +1379,12 @@ class ChamberRuntime:
         def cb_ig_wait(base_pressure: float) -> None:
             async def _run():
                 self._ensure_background_started()
+                # ✅ 스퍼터 base 대기 전용 주기(PROCESS_IG_POLL_INTERVAL_MS, 기본 1초)와 도달 후 유지 측정(PROCESS_BASE_PRESSURE_HOLD_S)
+                #    IG_POLLING_INTERVAL_MS 는 그대로 둔다(장비 settings.json 값과 섞이지 않게 새 키를 쓴다)
                 ok = await self.ig.wait_for_base_pressure(
                     float(base_pressure),
-                    interval_ms=self.cfg.IG_POLLING_INTERVAL_MS
+                    interval_ms=self._process_ig_poll_interval_ms(),
+                    hold_s=self._process_base_hold_s(),
                 )
                 self.append_log("IG", f"wait_for_base_pressure returned: {ok}")
             self._spawn_detached(_run())
@@ -2276,11 +2279,21 @@ class ChamberRuntime:
                 try:
                     if ev.pressure is not None:
                         self._dl_fire_and_forget(self.data_logger.log_ig_pressure, float(ev.pressure))
+                        _note = getattr(self.data_logger, "note_ig_pressure", None)
+                        if callable(_note):
+                            _note(float(ev.pressure))   # 이벤트 순서 그대로 '마지막 값'(루프에서 대입만)
                     elif ev.message:
                         self.data_logger.log_ig_pressure(ev.message)
                 except Exception:
                     pass
             elif k == "base_reached":
+                # 유지 측정 최종값(있으면) → Base Pressure 기록값. IG_OK 처리보다 먼저 저장
+                _set_final = getattr(self.data_logger, "set_ig_base_final", None)
+                if getattr(ev, "pressure", None) is not None and callable(_set_final):
+                    try:
+                        _set_final(float(ev.pressure))
+                    except Exception as e:
+                        self.append_log(f"IG{self.ch}", f"⚠ Base Pressure 최종값 저장 실패: {e!r}")
                 self.process_controller.on_ig_ok()
             elif k == "base_failed":
                 self.process_controller.on_ig_failed(
@@ -5366,6 +5379,26 @@ class ChamberRuntime:
             return bool(runtime_state.is_running("pc", int(self.ch)))
         except Exception:
             return False
+
+    def _process_ig_poll_interval_ms(self) -> int:
+        """스퍼터 공정 base 대기의 RDI 주기(ms). 채널 설정 PROCESS_IG_POLL_INTERVAL_MS(기본 1000). 이상값이면 1000."""
+        try:
+            v = int(float(self.cfg._get("PROCESS_IG_POLL_INTERVAL_MS", 1000)))
+        except (TypeError, ValueError) as e:
+            self.append_log("IG", f"⚠ PROCESS_IG_POLL_INTERVAL_MS 값 오류({e!r}) → 1000ms 사용")
+            return 1000
+        if v <= 0:
+            self.append_log("IG", f"⚠ PROCESS_IG_POLL_INTERVAL_MS={v} (0 이하) → 1000ms 사용")
+            return 1000
+        return v
+
+    def _process_base_hold_s(self) -> float:
+        """목표 도달 뒤 유지 측정 시간(초). 채널 설정 PROCESS_BASE_PRESSURE_HOLD_S(기본 20). 0 이하 = 유지 측정 없음."""
+        try:
+            return max(0.0, float(self.cfg._get("PROCESS_BASE_PRESSURE_HOLD_S", 20.0)))
+        except (TypeError, ValueError) as e:
+            self.append_log("IG", f"⚠ PROCESS_BASE_PRESSURE_HOLD_S 값 오류({e!r}) → 20초 사용")
+            return 20.0
 
     async def _ig_cleanup_if_unshared(self, ig) -> None:
         """IG 연결 종료 직전 재확인: 그 사이 같은 CH Plasma Cleaning 이 시작했으면 끊지 않는다.

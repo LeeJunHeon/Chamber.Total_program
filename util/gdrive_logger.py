@@ -582,10 +582,14 @@ def _build_data(
     # 타임스탬프
     ts = getattr(dl, "_session_started_at", None) or datetime.now()
 
-    # Base Pressure: 공정 중 IG 최솟값
-    if getattr(dl, "ig_pressure_readings", []):
-        base_pres = min(dl.ig_pressure_readings)
-    else:
+    # Base Pressure: 유지 측정 최종값 → 마지막으로 읽은 IG 값 → 레시피 값 (DataLogger CSV 와 같은 값)
+    base_pres = None
+    _resolve = getattr(dl, "resolve_base_pressure", None)
+    if callable(_resolve):
+        base_pres = _resolve()
+    elif getattr(dl, "ig_pressure_readings", []):
+        base_pres = dl.ig_pressure_readings[-1]
+    if base_pres is None:
         base_pres = pp.get("base_pressure")
 
     # ── 공통 데이터 (파워 소스와 무관한 모든 필드) ──────────────

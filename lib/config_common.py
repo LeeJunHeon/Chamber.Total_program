@@ -166,6 +166,11 @@ IG_DRAIN_TIMEOUT_S = 2.0                  # ★ writer.drain() 최대 대기(초
 
 IG_FIRST_READ_DELAY_MS = 5000             # (선택) SIG 1 후 첫 RDI 전 대기(ms)
 
+# 스퍼터 공정(CH1·CH2) base 대기 — Plasma Cleaning(PC_DEFAULT_IG_INTERVAL_MS)·TSP 는 쓰지 않는다
+#  ⚠ 챔버는 채널 설정(config_ch1/ch2)을 읽는다 — settings.json 은 "ch1"/"ch2" 구역에 넣어야 적용됨
+PROCESS_IG_POLL_INTERVAL_MS = 1000        # 스퍼터 base 대기 RDI 주기(ms) — 도달 전 폴링과 유지 측정 모두. IG_POLLING_INTERVAL_MS 와 별개
+PROCESS_BASE_PRESSURE_HOLD_S = 20.0       # 목표 도달 뒤 IG 를 켠 채 계속 읽는 시간(초). 마지막 값이 Base Pressure. 0 이하 = 유지 측정 없음(예전 동작)
+
 
 # ======================================================================
 # RF Power 보정 및 제어 설정(공통)
